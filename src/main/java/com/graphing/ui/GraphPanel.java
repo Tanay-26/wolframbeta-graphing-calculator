@@ -46,8 +46,11 @@ public class GraphPanel extends JPanel {
         this.graphRenderer = new GraphRenderer(viewport, settings);
         this.tooltip = new CoordinateTooltip();
         
-        // Initialize viewport with the default range from GraphSettings
-        viewport.setView(settings.getMinX(), settings.getMaxX(), settings.getMinY(), settings.getMaxY());
+        // Initialize viewport with the default range from GraphSettings, using square
+        // units so a circle renders as a circle on a non-square panel.
+        viewport.setViewPreservingAspect(settings.getMinX(), settings.getMaxX(),
+                                         settings.getMinY(), settings.getMaxY());
+        syncSettingsToViewport();
         
         initializePanel();
         setupEventHandlers();
@@ -82,6 +85,11 @@ public class GraphPanel extends JPanel {
             public void mouseReleased(MouseEvent e) {
                 isDragging = false;
                 isZooming = false;
+            }
+
+            @Override
+            public void mouseExited(MouseEvent e) {
+                tooltip.hideTooltip();
             }
             
             @Override
@@ -119,8 +127,9 @@ public class GraphPanel extends JPanel {
                         viewport.panByScreen(-dx, -dy);
                         isDragging = true;
                     }
-                    
+
                     lastMousePoint = e.getPoint();
+                    syncSettingsToViewport();
                     repaint();
                 }
             }
@@ -129,15 +138,20 @@ public class GraphPanel extends JPanel {
             public void mouseMoved(MouseEvent e) {
                 if (settings.isShowCoordinates()) {
                     Point2D mathPoint = viewport.screenToMath(e.getX(), e.getY());
-                    tooltip.showTooltip(e.getX(), e.getY(), mathPoint);
+                    // JWindow.setLocation is in screen space; passing component-relative
+                    // coordinates put the tooltip at the wrong place by the panel origin.
+                    Point onScreen = e.getPoint();
+                    SwingUtilities.convertPointToScreen(onScreen, GraphPanel.this);
+                    tooltip.showTooltip(onScreen.x, onScreen.y, mathPoint);
                 }
             }
         });
         
         addMouseWheelListener(e -> {
-            // Zoom with mouse wheel
-            double zoomFactor = e.getWheelRotation() > 0 ? 0.98 : 1.02;
+            // Zoom with mouse wheel; compound the notch count so a fast flick still tracks.
+            double zoomFactor = Math.pow(1.08, -e.getWheelRotation());
             viewport.zoomAtScreenPoint(zoomFactor, e.getX(), e.getY());
+            syncSettingsToViewport();
             repaint();
         });
         
@@ -153,6 +167,7 @@ public class GraphPanel extends JPanel {
             @Override
             public void componentResized(ComponentEvent e) {
                 viewport.setScreenDimensions(getWidth(), getHeight());
+                syncSettingsToViewport();
                 repaint();
             }
         });
@@ -226,6 +241,19 @@ public class GraphPanel extends JPanel {
         g2d.dispose();
     }
     
+    /**
+     * Copy the viewport's visible bounds back into GraphSettings.
+     *
+     * <p>SVGExporter renders from GraphSettings while the screen renders from the
+     * Viewport. Only the Apply button used to write the settings, so any pan or zoom
+     * done with the mouse left the two out of step and the exported SVG showed a
+     * different region from the one on screen.</p>
+     */
+    private void syncSettingsToViewport() {
+        double[] bounds = viewport.getVisibleBounds();
+        settings.setRange(bounds[0], bounds[1], bounds[2], bounds[3]);
+    }
+
     /**
      * Add a function to the graph
      */
@@ -323,8 +351,8 @@ public class GraphPanel extends JPanel {
      * Reset the view to default
      */
     public void resetView() {
-        // Reset to the default range from GraphSettings
-        viewport.setView(settings.getMinX(), settings.getMaxX(), settings.getMinY(), settings.getMaxY());
+        viewport.setViewPreservingAspect(-10, 10, -10, 10);
+        syncSettingsToViewport();
         repaint();
     }
     
@@ -333,6 +361,7 @@ public class GraphPanel extends JPanel {
      */
     public void zoomIn() {
         viewport.zoom(1.2);
+        syncSettingsToViewport();
         repaint();
     }
     
@@ -340,7 +369,8 @@ public class GraphPanel extends JPanel {
      * Zoom out
      */
     public void zoomOut() {
-        viewport.zoom(0.8);
+        viewport.zoom(1 / 1.2);   // exact inverse of zoomIn, so in-then-out is a no-op
+        syncSettingsToViewport();
         repaint();
     }
     
@@ -349,6 +379,7 @@ public class GraphPanel extends JPanel {
      */
     public void setView(double minX, double maxX, double minY, double maxY) {
         viewport.setView(minX, maxX, minY, maxY);
+        syncSettingsToViewport();
         repaint();
     }
     
@@ -365,8 +396,8 @@ public class GraphPanel extends JPanel {
         
         // Sample points from all functions to find bounds
         for (Function function : functions) {
-            if (!function.isVisible()) continue;
-            
+            if (!function.isVisible() || function.isRelational() || !function.isValid()) continue;
+
             double[] bounds = viewport.getVisibleBounds();
             double step = (bounds[1] - bounds[0]) / settings.getPlotPoints();
             
@@ -386,9 +417,11 @@ public class GraphPanel extends JPanel {
             }
         }
         
-        if (minX != Double.POSITIVE_INFINITY && maxX != Double.NEGATIVE_INFINITY) {
-            double margin = (maxX - minX) * 0.1;
-            setView(minX - margin, maxX + margin, minY - margin, maxY + margin);
+        if (minX != Double.POSITIVE_INFINITY && maxX != Double.NEGATIVE_INFINITY
+                && minY != Double.POSITIVE_INFINITY && maxY != Double.NEGATIVE_INFINITY) {
+            double xMargin = Math.max((maxX - minX) * 0.1, 1e-6);
+            double yMargin = Math.max((maxY - minY) * 0.1, 1e-6);
+            setView(minX - xMargin, maxX + xMargin, minY - yMargin, maxY + yMargin);
         }
     }
     
@@ -488,6 +521,15 @@ public class GraphPanel extends JPanel {
         repaint();
     }
 
+    /** Function whose area under the curve is currently shaded, or null. */
+    public Function getAreaFunction() { return areaFunction; }
+
+    /** Lower bound of the shaded area, or null when nothing is shaded. */
+    public Double getAreaStart() { return areaStart; }
+
+    /** Upper bound of the shaded area, or null when nothing is shaded. */
+    public Double getAreaEnd() { return areaEnd; }
+
     public void clearAreaHighlight() {
         this.areaFunction = null;
         this.areaStart = null;
@@ -529,10 +571,10 @@ public class GraphPanel extends JPanel {
         
         // Check each function for proximity to the click point
         for (Function function : functions) {
-            if (!function.isVisible()) {
+            if (!function.isVisible() || function.isRelational() || !function.isValid()) {
                 continue;
             }
-            
+
             try {
                 // Evaluate the function at the clicked x-coordinate
                 double functionY = com.graphing.math.parser.ExpressionEvaluator.evaluate(

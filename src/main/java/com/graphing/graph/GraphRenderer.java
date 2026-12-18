@@ -28,10 +28,6 @@ public class GraphRenderer {
     private final Viewport viewport;
     private final CoordinateSystem coordinateSystem;
     private final CurveRenderer curveRenderer;
-    private final FunctionAnalyzer functionAnalyzer;
-    private final CriticalPointFinder criticalPointFinder;
-    private final IntegralCalculator integralCalculator;
-    private final IntersectionFinder intersectionFinder;
     
     // Store intersection points with colors for manual display
     private List<IntersectionPoint> intersectionPoints = new ArrayList<>();
@@ -45,10 +41,6 @@ public class GraphRenderer {
         this.settings = settings;
         this.coordinateSystem = new CoordinateSystem(viewport, settings);
         this.curveRenderer = new CurveRenderer(viewport, settings);
-        this.functionAnalyzer = new FunctionAnalyzer();
-        this.criticalPointFinder = new CriticalPointFinder();
-        this.integralCalculator = new IntegralCalculator();
-        this.intersectionFinder = new IntersectionFinder();
     }
     
     /**
@@ -115,6 +107,7 @@ public class GraphRenderer {
      * Draw function labels
      */
     private void drawFunctionLabel(Graphics2D g2d, Function function) {
+        if (function.isRelational() || !function.isValid()) return;
         // Find a good position for the label (top-right of the visible area)
         double[] bounds = viewport.getVisibleBounds();
         double labelX = bounds[1] - (bounds[1] - bounds[0]) * 0.1;
@@ -183,7 +176,7 @@ public class GraphRenderer {
         // Draw critical points for each function
         for (Function function : functions) {
             if (function.isVisible()) {
-                List<Point2D> criticalPoints = criticalPointFinder.findCriticalPoints(
+                List<Point2D> criticalPoints = CriticalPointFinder.findCriticalPoints(
                     function.getExpression(), minX, maxX, 100);
                 
                 for (Point2D point : criticalPoints) {
@@ -202,7 +195,7 @@ public class GraphRenderer {
                     Function f2 = functions.get(j);
                     
                     if (f1.isVisible() && f2.isVisible()) {
-                        List<Point2D> intersections = intersectionFinder.findIntersections(
+                        List<Point2D> intersections = IntersectionFinder.findIntersections(
                             f1.getExpression(), f2.getExpression(), minX, maxX, 100);
                         
                         for (Point2D point : intersections) {
@@ -218,7 +211,7 @@ public class GraphRenderer {
         // Draw roots (x-axis intersections) for each function
         for (Function function : functions) {
             if (function.isVisible()) {
-                List<Point2D> roots = intersectionFinder.findRoots(
+                List<Point2D> roots = IntersectionFinder.findRoots(
                     function.getExpression(), minX, maxX, 100);
                 
                 for (Point2D point : roots) {
@@ -397,7 +390,7 @@ public class GraphRenderer {
             if (!functions.isEmpty()) {
                 int yOffset = 20;
                 for (Function function : functions) {
-                    if (function.isVisible()) {
+                    if (function.isVisible() && !function.isRelational() && function.isValid()) {
                         try {
                             double y = ExpressionEvaluator.evaluate(function.getExpression(), mathPoint.getX());
                             if (MathUtils.isFinite(y)) {
@@ -419,7 +412,7 @@ public class GraphRenderer {
      * Calculates and displays the area under a function.
      */
     public double calculateAreaUnderCurve(String expression, double startX, double endX) {
-        return integralCalculator.areaUnderCurve(expression, startX, endX);
+        return IntegralCalculator.areaUnderCurve(expression, startX, endX);
     }
     
     /**
@@ -473,7 +466,9 @@ public class GraphRenderer {
         
         Random random = new Random();
         int intersectionIndex = 0;
-        double tolerance = 1e-6;
+        // Scale with the visible range: an absolute 1e-6 never grouped anything when
+        // three or more curves met at the same point.
+        double tolerance = Math.max(1e-9, Math.abs(maxX - minX) * 1e-6);
         // Temporary list to group intersections by location
         java.util.List<IntersectionPoint> tempPoints = new java.util.ArrayList<>();
         
@@ -483,9 +478,11 @@ public class GraphRenderer {
                 Function f1 = functions.get(i);
                 Function f2 = functions.get(j);
                 
-                if (f1.isVisible() && f2.isVisible()) {
-                    List<Point2D> intersections = intersectionFinder.findIntersections(
-                        f1.getExpression(), f2.getExpression(), minX, maxX, 200);
+                if (f1.isVisible() && f2.isVisible()
+                        && !f1.isRelational() && !f2.isRelational()
+                        && f1.isValid() && f2.isValid()) {
+                    List<Point2D> intersections = IntersectionFinder.findIntersections(
+                        f1.getExpression(), f2.getExpression(), minX, maxX, 2000);
                     
                     for (Point2D point : intersections) {
                         // Check if this point is already in tempPoints (within tolerance)
@@ -527,6 +524,16 @@ public class GraphRenderer {
         return Color.getHSBColor(hue, saturation, brightness);
     }
     
+    /** Local maxima currently being drawn, in mathematical coordinates. */
+    public List<Point2D> getLocalMaxima() {
+        return new ArrayList<>(localMaxima);
+    }
+
+    /** Local minima currently being drawn, in mathematical coordinates. */
+    public List<Point2D> getLocalMinima() {
+        return new ArrayList<>(localMinima);
+    }
+
     /**
      * Clear all stored intersection points
      */
@@ -602,8 +609,8 @@ public class GraphRenderer {
         
         // Sample points from each function to find bounds
         for (Function function : functions) {
-            if (!function.isVisible()) continue;
-            
+            if (!function.isVisible() || function.isRelational() || !function.isValid()) continue;
+
             double[] bounds = viewport.getVisibleBounds();
             double step = (bounds[1] - bounds[0]) / 100;
             

@@ -81,7 +81,7 @@ public class FunctionParser {
     /**
      * Determine the function type based on the expression content
      */
-    private FunctionType determineFunctionType(String expression) {
+    public FunctionType determineFunctionType(String expression) {
         String lowerExpression = expression.toLowerCase();
         
         if (TRIGONOMETRIC_PATTERN.matcher(lowerExpression).matches()) {
@@ -103,30 +103,23 @@ public class FunctionParser {
      * Validate if an expression is syntactically correct
      */
     public boolean isValidExpression(String expression) {
-        try {
-            // Test evaluation at a few points
-            double[] testPoints = {-1.0, 0.0, 1.0};
-            for (double x : testPoints) {
-                ExpressionEvaluator.evaluate(expression, x);
-            }
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
+        // Structural check: compiles, and mentions no variable other than x.
+        // Sampling at a few points wrongly rejected functions that are simply
+        // undefined there, such as ln(x) at x = -1 and x = 0.
+        return ExpressionEvaluator.isValid(expression, java.util.Set.of("x"));
     }
     
     /**
      * Get a list of supported mathematical functions
      */
     public static String[] getSupportedFunctions() {
-        return new String[] {
-            "sin(x)", "cos(x)", "tan(x)",
-            "asin(x)", "acos(x)", "atan(x)",
-            "sinh(x)", "cosh(x)", "tanh(x)",
-            "log(x)", "ln(x)", "sqrt(x)",
-            "abs(x)", "floor(x)", "ceil(x)",
-            "round(x)", "exp(x)", "x^n"
-        };
+        // Derived from the parser so this list cannot drift out of date.
+        java.util.List<String> names = ExpressionEvaluator.getSupportedFunctionNames();
+        String[] result = new String[names.size()];
+        for (int i = 0; i < names.size(); i++) {
+            result[i] = names.get(i) + "(x)";
+        }
+        return result;
     }
     
     /**

@@ -20,6 +20,11 @@ import java.util.ArrayList;
  * Function input and list management
  */
 public class FunctionInputPanel extends JPanel {
+
+    /** Horizontal span, within a list cell, of the visibility checkbox icon. */
+    private static final int CHECKBOX_X_MIN = 18;
+    private static final int CHECKBOX_X_MAX = 34;
+
     
     private final JTextArea functionInput;
     private final JButton addButton;
@@ -38,7 +43,7 @@ public class FunctionInputPanel extends JPanel {
     public FunctionInputPanel() {
         this.functions = new ArrayList<>();
         this.parser = new FunctionParser();
-        this.colorManager = new ColorManager();
+        this.colorManager = ColorManager.shared();
         
         // Initialize components
         this.functionInput = new JTextArea(2, 20); // 2 rows, 20 columns
@@ -77,22 +82,18 @@ public class FunctionInputPanel extends JPanel {
             @Override
             public void mouseClicked(java.awt.event.MouseEvent e) {
                 int index = functionList.locationToIndex(e.getPoint());
-                if (index >= 0) {
-                    Rectangle cellBounds = functionList.getCellBounds(index, index);
-                    int relX = e.getX() - cellBounds.x;
-                    System.out.println("[DEBUG] Click at relative X: " + relX + ", cell bounds: " + cellBounds);
-                    // If click is within the actual icon area (18px left padding, 16px icon width)
-                    if (relX >= 18 && relX <= 34) {
-                        Function f = listModel.getElementAt(index);
-                        System.out.println("[DEBUG] Toggling visibility for function: " + f.getExpression() + " (was visible: " + f.isVisible() + ")");
-                        f.setVisible(!f.isVisible());
-                        if (listener != null) {
-                            listener.onFunctionUpdated(f);
-                        }
-                        functionList.repaint();
-                    } else {
-                        System.out.println("[DEBUG] Click outside checkbox area");
+                if (index < 0) return;
+                Rectangle cellBounds = functionList.getCellBounds(index, index);
+                if (cellBounds == null || !cellBounds.contains(e.getPoint())) return;
+                int relX = e.getX() - cellBounds.x;
+                // Hit box for the visibility checkbox drawn by FunctionListRenderer.
+                if (relX >= CHECKBOX_X_MIN && relX <= CHECKBOX_X_MAX) {
+                    Function f = listModel.getElementAt(index);
+                    f.setVisible(!f.isVisible());
+                    if (listener != null) {
+                        listener.onFunctionUpdated(f);
                     }
+                    functionList.repaint();
                 }
             }
         });
@@ -313,8 +314,18 @@ public class FunctionInputPanel extends JPanel {
         }
         try {
             Color color = colorManager.getNextColor();
-            FunctionType type = FunctionType.ALGEBRAIC; // Default type
+            // Classify with the parser rather than stamping everything ALGEBRAIC.
+            FunctionType type = parser.determineFunctionType(expression);
             Function function = new Function(expression, color, type, expression);
+
+            // Reject up front. Previously an unparseable expression was added anyway and
+            // simply drew nothing, with no indication of what was wrong.
+            if (!function.isValid()) {
+                showMinimalDialog(this, "<html>Could not plot <b>" + escapeHtml(expression)
+                        + "</b><br>" + escapeHtml(function.getParseError()) + "</html>");
+                return;
+            }
+
             function.setVisible(true);
             functions.add(function);
             listModel.addElement(function);
@@ -325,6 +336,11 @@ public class FunctionInputPanel extends JPanel {
         } catch (Exception e) {
             showMinimalDialog(this, "Invalid function: " + e.getMessage());
         }
+    }
+
+    private static String escapeHtml(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
     
     private void removeSelectedFunction() {

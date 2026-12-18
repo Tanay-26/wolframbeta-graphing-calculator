@@ -72,18 +72,24 @@ public class CoordinateSystem {
         double yStep = Math.max(getNiceStep(yRange, screenH, minGridPx), baseGridSpacing);
         // Draw vertical grid lines
         double startX = Math.ceil(minX / xStep) * xStep;
-        for (double x = startX; x <= maxX; x += xStep) {
+        int limitX = maxLines(xRange, xStep);
+        for (int i = 0; i < limitX; i++) {
+            double x = startX + i * xStep;
+            if (x > maxX) break;
             Point2D top = viewport.mathToScreen(x, maxY);
             Point2D bottom = viewport.mathToScreen(x, minY);
-            g2d.drawLine((int) top.getX(), (int) top.getY(), 
+            g2d.drawLine((int) top.getX(), (int) top.getY(),
                         (int) bottom.getX(), (int) bottom.getY());
         }
         // Draw horizontal grid lines
         double startY = Math.ceil(minY / yStep) * yStep;
-        for (double y = startY; y <= maxY; y += yStep) {
+        int limitY = maxLines(yRange, yStep);
+        for (int i = 0; i < limitY; i++) {
+            double y = startY + i * yStep;
+            if (y > maxY) break;
             Point2D left = viewport.mathToScreen(minX, y);
             Point2D right = viewport.mathToScreen(maxX, y);
-            g2d.drawLine((int) left.getX(), (int) left.getY(), 
+            g2d.drawLine((int) left.getX(), (int) left.getY(),
                         (int) right.getX(), (int) right.getY());
         }
     }
@@ -172,35 +178,41 @@ public class CoordinateSystem {
         double minLabelPx = 140.0;
         double xStep = getNiceStep(xRange, screenW, minLabelPx);
         double yStep = getNiceStep(yRange, screenH, minLabelPx);
+        // Pin the labels to the axis when it is visible, otherwise to the panel edge,
+        // so the numbers never scroll out of sight while panning.
+        Point2D originScreen = viewport.mathToScreen(0, 0);
+        int xAxisPixel = (int) Math.max(12, Math.min(screenH - 6, originScreen.getY()));
+        int yAxisPixel = (int) Math.max(30, Math.min(screenW - 6, originScreen.getX()));
+        final int TICK_PX = 4;
+
         // Draw X-axis labels
         double startX = Math.ceil(minX / xStep) * xStep;
-        for (double x = startX; x <= maxX; x += xStep) {
-            if (Math.abs(x) < 1e-10) continue; // Skip origin
+        int labelLimitX = maxLines(xRange, xStep);
+        for (int i = 0; i < labelLimitX; i++) {
+            double x = startX + i * xStep;
+            if (x > maxX) break;
+            if (Math.abs(x) < xStep / 2) continue; // Skip origin
             Point2D screenPoint = viewport.mathToScreen(x, 0);
             String label = formatNumber(x);
-            int labelX = (int) screenPoint.getX() - 10;
-            int labelY = (int) screenPoint.getY() + 15;
-            g2d.drawString(label, labelX, labelY);
-            // Draw tick mark
-            Point2D tickTop = viewport.mathToScreen(x, 0.1 * xStep);
-            Point2D tickBottom = viewport.mathToScreen(x, -0.1 * xStep);
-            g2d.drawLine((int) tickTop.getX(), (int) tickTop.getY(), 
-                        (int) tickBottom.getX(), (int) tickBottom.getY());
+            java.awt.FontMetrics fm = g2d.getFontMetrics();
+            int labelX = (int) screenPoint.getX() - fm.stringWidth(label) / 2;
+            g2d.drawString(label, labelX, xAxisPixel + 15);
+            g2d.drawLine((int) screenPoint.getX(), xAxisPixel - TICK_PX,
+                         (int) screenPoint.getX(), xAxisPixel + TICK_PX);
         }
         // Draw Y-axis labels
         double startY = Math.ceil(minY / yStep) * yStep;
-        for (double y = startY; y <= maxY; y += yStep) {
-            if (Math.abs(y) < 1e-10) continue; // Skip origin
+        int labelLimitY = maxLines(yRange, yStep);
+        for (int i = 0; i < labelLimitY; i++) {
+            double y = startY + i * yStep;
+            if (y > maxY) break;
+            if (Math.abs(y) < yStep / 2) continue; // Skip origin
             Point2D screenPoint = viewport.mathToScreen(0, y);
             String label = formatNumber(y);
-            int labelX = (int) screenPoint.getX() - 25;
-            int labelY = (int) screenPoint.getY() + 3;
-            g2d.drawString(label, labelX, labelY);
-            // Draw tick mark
-            Point2D tickLeft = viewport.mathToScreen(-0.1 * yStep, y);
-            Point2D tickRight = viewport.mathToScreen(0.1 * yStep, y);
-            g2d.drawLine((int) tickLeft.getX(), (int) tickLeft.getY(), 
-                        (int) tickRight.getX(), (int) tickRight.getY());
+            java.awt.FontMetrics fm = g2d.getFontMetrics();
+            g2d.drawString(label, yAxisPixel - fm.stringWidth(label) - 6, (int) screenPoint.getY() + 4);
+            g2d.drawLine(yAxisPixel - TICK_PX, (int) screenPoint.getY(),
+                         yAxisPixel + TICK_PX, (int) screenPoint.getY());
         }
         // Draw origin label
         if (minX <= 0 && maxX >= 0 && minY <= 0 && maxY >= 0) {
@@ -209,24 +221,51 @@ public class CoordinateSystem {
         }
     }
 
-    // Returns a power-of-10 step size for axis labels, based on range and screen size
+    /**
+     * Choose a human-friendly step size: the smallest value of the form 1, 2 or 5 times
+     * a power of ten that keeps labels at least {@code minLabelPx} apart.
+     *
+     * <p>Snapping only to powers of ten (the previous behaviour) made grid density jump a
+     * full decade at a time while zooming, so the grid visibly popped between too dense
+     * and too sparse with nothing usable in between.</p>
+     */
     private double getNiceStep(double range, int screenSize, double minLabelPx) {
+        if (!(range > 0) || screenSize <= 0) return 1.0;
         double approxStep = range * minLabelPx / screenSize;
-        double log10 = Math.floor(Math.log10(approxStep));
-        return Math.pow(10, log10);
+        if (!(approxStep > 0) || Double.isInfinite(approxStep)) return 1.0;
+        double magnitude = Math.pow(10, Math.floor(Math.log10(approxStep)));
+        double normalised = approxStep / magnitude;   // in [1, 10)
+        double factor;
+        if (normalised <= 1.0) factor = 1;
+        else if (normalised <= 2.0) factor = 2;
+        else if (normalised <= 5.0) factor = 5;
+        else factor = 10;
+        return factor * magnitude;
+    }
+
+    /** Guard against a step so small relative to the range that we would draw forever. */
+    private int maxLines(double range, double step) {
+        if (!(step > 0)) return 0;
+        return (int) Math.min(2000, Math.ceil(range / step) + 2);
     }
     
     /**
      * Format a number for display
      */
     private String formatNumber(double value) {
-        if (Math.abs(value) < 1e-10) {
+        double magnitude = Math.abs(value);
+        if (magnitude < 1e-12) {
             return "0";
-        } else if (Math.abs(value) >= 1000 || (Math.abs(value) < 0.01 && value != 0)) {
-            return String.format("%.1e", value);
-        } else {
-            return String.format("%.1f", value);
         }
+        if (magnitude >= 1e5 || magnitude < 1e-3) {
+            return String.format("%.1e", value);
+        }
+        if (Math.abs(value - Math.rint(value)) < magnitude * 1e-9) {
+            return String.valueOf((long) Math.rint(value));   // 5 rather than 5.0
+        }
+        if (magnitude < 0.1) return String.format("%.3f", value);
+        if (magnitude < 1) return String.format("%.2f", value);
+        return String.format("%.1f", value);
     }
     
     /**

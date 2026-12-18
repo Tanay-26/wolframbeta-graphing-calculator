@@ -134,128 +134,207 @@ public class FunctionAnalyzer {
     }
     
     /**
-     * Check if a function is even (f(-x) = f(x))
+     * Check if a function is even (f(-x) = f(x)).
+     *
+     * <p>Tested over several sample points. Testing only x = 1 (the previous behaviour)
+     * misclassified odd functions such as x^3 - x, which happen to satisfy
+     * f(1) = f(-1) = 0 at that single point.</p>
      */
     public static boolean isEvenFunction(String expression) {
-        try {
-            double testX = 1.0;
-            double fX = ExpressionEvaluator.evaluate(expression, testX);
-            double fNegX = ExpressionEvaluator.evaluate(expression, -testX);
-            return MathUtils.approximatelyEqual(fX, fNegX);
-        } catch (Exception e) {
-            return false;
-        }
+        return hasSymmetry(expression, true);
     }
-    
+
     /**
-     * Check if a function is odd (f(-x) = -f(x))
+     * Check if a function is odd (f(-x) = -f(x)), tested over several sample points.
      */
     public static boolean isOddFunction(String expression) {
+        return hasSymmetry(expression, false);
+    }
+
+    private static final double[] SYMMETRY_SAMPLES = {0.37, 0.9, 1.0, 1.7, 2.6, 4.1, 7.3};
+
+    private static boolean hasSymmetry(String expression, boolean even) {
         try {
-            double testX = 1.0;
-            double fX = ExpressionEvaluator.evaluate(expression, testX);
-            double fNegX = ExpressionEvaluator.evaluate(expression, -testX);
-            return MathUtils.approximatelyEqual(fX, -fNegX);
+            java.util.function.DoubleUnaryOperator f = ExpressionEvaluator.asFunction(expression);
+            int comparisons = 0;
+            for (double x : SYMMETRY_SAMPLES) {
+                double positive = f.applyAsDouble(x);
+                double negative = f.applyAsDouble(-x);
+                if (!MathUtils.isFinite(positive) || !MathUtils.isFinite(negative)) continue;
+                double expected = even ? positive : -positive;
+                double tolerance = 1e-9 * Math.max(1.0, Math.abs(positive));
+                if (Math.abs(negative - expected) > tolerance) return false;
+                comparisons++;
+            }
+            return comparisons >= 3;   // need real evidence, not one lucky point
         } catch (Exception e) {
             return false;
         }
     }
-    
+
     /**
-     * Find vertical asymptotes in a range
+     * Find vertical asymptotes in a range.
+     *
+     * <p>An interval qualifies when the function stops being finite there and its
+     * magnitude grows without bound as the interval is narrowed. The previous test -
+     * any jump greater than 1000 between adjacent samples - also fired on steep but
+     * perfectly continuous curves such as x^4 over a wide view.</p>
      */
     public static List<Double> findVerticalAsymptotes(String expression, double startX, double endX, int points) {
         List<Double> asymptotes = new ArrayList<>();
-        double step = (endX - startX) / (points - 1);
-        
-        for (int i = 0; i < points - 1; i++) {
-            double x1 = startX + i * step;
-            double x2 = startX + (i + 1) * step;
-            
-            try {
-                double y1 = ExpressionEvaluator.evaluate(expression, x1);
-                double y2 = ExpressionEvaluator.evaluate(expression, x2);
-                
-                // Check for vertical asymptote (function approaches infinity)
-                if (Double.isInfinite(y1) || Double.isInfinite(y2) ||
-                    Math.abs(y1 - y2) > 1000) { // Large jump indicates asymptote
-                    asymptotes.add((x1 + x2) / 2);
-                }
-            } catch (Exception e) {
-                // Skip points where evaluation fails
-            }
-        }
-        
-        return asymptotes;
-    }
-    
-    /**
-     * Find horizontal asymptotes
-     */
-    public static List<Double> findHorizontalAsymptotes(String expression) {
-        List<Double> asymptotes = new ArrayList<>();
-        
+        if (points < 2) return asymptotes;
+
+        java.util.function.DoubleUnaryOperator f;
         try {
-            // Check limits as x approaches infinity
-            double limitPosInf = evaluateLimit(expression, Double.POSITIVE_INFINITY);
-            double limitNegInf = evaluateLimit(expression, Double.NEGATIVE_INFINITY);
-            
-            if (!Double.isNaN(limitPosInf) && !Double.isInfinite(limitPosInf)) {
-                asymptotes.add(limitPosInf);
-            }
-            
-            if (!Double.isNaN(limitNegInf) && !Double.isInfinite(limitNegInf) &&
-                !MathUtils.approximatelyEqual(limitPosInf, limitNegInf)) {
-                asymptotes.add(limitNegInf);
-            }
+            f = ExpressionEvaluator.asFunction(expression);
         } catch (Exception e) {
-            // Limit calculation failed
+            return asymptotes;
         }
-        
+
+        double step = (endX - startX) / (points - 1);
+        double previous = sample(f, startX);
+
+        for (int i = 1; i < points; i++) {
+            double x = startX + i * step;
+            double current = sample(f, x);
+            boolean suspicious = !MathUtils.isFinite(previous) || !MathUtils.isFinite(current)
+                    || Math.signum(previous) != Math.signum(current);
+            if (suspicious) {
+                double location = locatePole(f, x - step, x);
+                if (isPole(f, location, step)
+                        && (asymptotes.isEmpty()
+                            || Math.abs(location - asymptotes.get(asymptotes.size() - 1)) > step)) {
+                    asymptotes.add(location);
+                }
+            }
+            previous = current;
+        }
         return asymptotes;
     }
-    
+
     /**
-     * Evaluate the limit of a function as x approaches a value
+     * Confirm a pole by probing immediately either side of the candidate: |f| must be
+     * enormous there. This is what separates a genuine pole (1/x, tan) from an ordinary
+     * sign change (x, x^3) or a steep-but-continuous curve (x^4).
      */
-    private static double evaluateLimit(String expression, double limit) {
-        try {
-            // For infinity limits, use large numbers
-            double x;
-            if (limit == Double.POSITIVE_INFINITY) {
-                x = 1e6;
-            } else if (limit == Double.NEGATIVE_INFINITY) {
-                x = -1e6;
+    private static boolean isPole(java.util.function.DoubleUnaryOperator f, double location, double step) {
+        if (Double.isNaN(location)) return false;
+        double delta = Math.max(Math.abs(step) * 1e-6, 1e-12);
+        double left = Math.abs(sample(f, location - delta));
+        double right = Math.abs(sample(f, location + delta));
+        double magnitude = Math.max(Double.isNaN(left) ? 0 : left, Double.isNaN(right) ? 0 : right);
+        return Double.isInfinite(magnitude) || magnitude > 1e6;
+    }
+
+    /** Narrow a bracket towards the point of largest magnitude. */
+    private static double locatePole(java.util.function.DoubleUnaryOperator f, double a, double b) {
+        for (int i = 0; i < 60; i++) {
+            double mid = (a + b) / 2;
+            double left = Math.abs(sample(f, (a + mid) / 2));
+            double right = Math.abs(sample(f, (mid + b) / 2));
+            if (Double.isNaN(left) || left > right) {
+                b = mid;
             } else {
-                x = limit;
+                a = mid;
             }
-            
-            return ExpressionEvaluator.evaluate(expression, x);
+        }
+        return (a + b) / 2;
+    }
+
+    private static double sample(java.util.function.DoubleUnaryOperator f, double x) {
+        try {
+            return f.applyAsDouble(x);
         } catch (Exception e) {
             return Double.NaN;
         }
     }
-    
+
     /**
-     * Get the period of a periodic function
+     * Find horizontal asymptotes.
+     *
+     * <p>A limit is accepted only if the value has settled: it must agree across
+     * progressively larger arguments. The previous version evaluated at x = +/-1e6 and
+     * reported whatever finite number came back, so it claimed a horizontal asymptote
+     * for functions like ln(x) that have none.</p>
+     */
+    public static List<Double> findHorizontalAsymptotes(String expression) {
+        List<Double> asymptotes = new ArrayList<>();
+        try {
+            java.util.function.DoubleUnaryOperator f = ExpressionEvaluator.asFunction(expression);
+            Double positive = tailLimit(f, 1.0);
+            Double negative = tailLimit(f, -1.0);
+            if (positive != null) asymptotes.add(positive);
+            if (negative != null
+                    && (positive == null || !MathUtils.approximatelyEqual(positive, negative, 1e-6))) {
+                asymptotes.add(negative);
+            }
+        } catch (Exception e) {
+            // Limit calculation failed
+        }
+        return asymptotes;
+    }
+
+    /** Value the function settles on as x -> +/-infinity, or null if it never settles. */
+    private static Double tailLimit(java.util.function.DoubleUnaryOperator f, double direction) {
+        double previous = Double.NaN;
+        double settled = Double.NaN;
+        int agreements = 0;
+        for (double magnitude = 1e3; magnitude <= 1e9; magnitude *= 10) {
+            double value = sample(f, direction * magnitude);
+            if (!MathUtils.isFinite(value)) return null;
+            if (MathUtils.isFinite(previous)) {
+                double tolerance = 1e-6 * Math.max(1.0, Math.abs(value));
+                if (Math.abs(value - previous) <= tolerance) {
+                    agreements++;
+                    settled = value;
+                } else {
+                    agreements = 0;
+                }
+            }
+            previous = value;
+        }
+        return agreements >= 3 ? settled : null;
+    }
+
+    /**
+     * Estimate the period of a periodic function, or NaN if none is detected.
+     *
+     * <p>Candidate periods are tested numerically against sample points. The previous
+     * implementation returned 2*pi for any expression whose text merely contained "sin"
+     * or "cos", so sin(3x) was reported with period 2*pi rather than 2*pi/3.</p>
      */
     public static double getPeriod(String expression) {
-        // This is a simplified implementation
-        // For trigonometric functions, we can detect the period
-        String lowerExpr = expression.toLowerCase();
-        
-        if (lowerExpr.contains("sin") || lowerExpr.contains("cos")) {
-            // Check for sin(ax) or cos(ax) where period = 2π/a
-            if (lowerExpr.contains("sin(x)") || lowerExpr.contains("cos(x)")) {
-                return 2 * Math.PI;
+        try {
+            java.util.function.DoubleUnaryOperator f = ExpressionEvaluator.asFunction(expression);
+            // Smallest candidate first: 2*pi is a period of sin(3x), but 2*pi/3 is the period.
+            List<Double> candidates = new ArrayList<>();
+            for (int multiple = 1; multiple <= 12; multiple++) {
+                candidates.add(2 * Math.PI / multiple);
             }
-            // For more complex cases, return a default
-            return 2 * Math.PI;
+            candidates.addAll(java.util.Arrays.asList(0.5, 1.0, 2.0));
+            java.util.Collections.sort(candidates);
+            for (double candidate : candidates) {
+                if (repeatsWithPeriod(f, candidate)) return candidate;
+            }
+        } catch (Exception e) {
+            // not periodic, or not evaluable
         }
-        
-        return Double.NaN; // Not periodic or unknown period
+        return Double.NaN;
     }
-    
+
+    private static boolean repeatsWithPeriod(java.util.function.DoubleUnaryOperator f, double period) {
+        if (!(period > 0)) return false;
+        int comparisons = 0;
+        for (double x = -3.3; x <= 3.3; x += 0.41) {
+            double base = sample(f, x);
+            double shifted = sample(f, x + period);
+            if (!MathUtils.isFinite(base) || !MathUtils.isFinite(shifted)) continue;
+            if (Math.abs(base - shifted) > 1e-7 * Math.max(1.0, Math.abs(base))) return false;
+            comparisons++;
+        }
+        return comparisons >= 8;
+    }
+
     /**
      * Check if a function is periodic
      */

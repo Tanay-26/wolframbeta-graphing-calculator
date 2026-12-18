@@ -1,8 +1,11 @@
-.DS_Store
-*.class
-bin/
+# Compiled output
 out/
+build/
+*.class
+*.jar.tmp
+
+# OS / editors
+.DS_Store
+.idea/
 .vscode/
-.classpath
-.project
-*:Zone.Identifier
+*.iml

@@ -28,7 +28,21 @@ public class ColorManager {
     );
     
     private int currentColorIndex = 0;
-    
+
+    /**
+     * Colour cycle shared by every panel that creates functions.
+     *
+     * <p>The input panel, the keypad and the parser each used to own a private
+     * ColorManager with its own counter, so adding functions alternately from the keypad
+     * and the text box handed out the same colour twice.</p>
+     */
+    private static final ColorManager SHARED = new ColorManager();
+
+    /** The shared colour cycle. */
+    public static ColorManager shared() {
+        return SHARED;
+    }
+
     /**
      * Get the next available color
      */

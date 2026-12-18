@@ -40,7 +40,7 @@ public class PredefinedFunctionsPanel extends JPanel {
     private final JButton floorButton;
     
     public PredefinedFunctionsPanel() {
-        this.colorManager = new ColorManager();
+        this.colorManager = ColorManager.shared();
         this.functions = new ArrayList<>();
         
         // Initialize buttons
@@ -303,9 +303,13 @@ public class PredefinedFunctionsPanel extends JPanel {
     private void addFunctionDirectly(String expression) {
         try {
             Color color = colorManager.getNextColor();
-            Function function = new Function(expression, color, null, expression);
+            // A null type serialised as the literal "UNKNOWN" and could never be read back.
+            Function function = new Function(expression, color, FunctionType.CUSTOM, expression);
             function.setVisible(true);
-            
+            if (!function.isValid()) {
+                showMinimalDialog(this, "Could not add " + expression + ":\n" + function.getParseError());
+                return;
+            }
             if (listener != null) {
                 listener.onFunctionAdded(function);
             }

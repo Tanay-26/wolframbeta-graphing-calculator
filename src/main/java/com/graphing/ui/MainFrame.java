@@ -13,6 +13,7 @@ import com.graphing.io.JSONSerializer;
 import com.graphing.io.SVGExporter;
 import com.graphing.math.Function;
 import com.graphing.math.Point2D;
+import com.graphing.math.parser.ExpressionEvaluator;
 import com.graphing.math.IntersectionPoint;
 import com.graphing.graph.GraphSettings;
 import com.graphing.graph.Viewport;
@@ -80,20 +81,17 @@ public class MainFrame extends JFrame {
             
             @Override
             public void onFunctionUpdated(Function function) {
-                // Find and update the function in the graph panel
+                // Match on object identity. Matching by name updated only the first
+                // function sharing a name, and names are not unique.
                 List<Function> functions = graphPanel.getFunctions();
-                System.out.println("[DEBUG] onFunctionUpdated called for function: " + function.getName() + " (visible: " + function.isVisible() + ")");
-                System.out.println("[DEBUG] Graph panel has " + functions.size() + " functions");
                 for (int i = 0; i < functions.size(); i++) {
-                    Function graphFunc = functions.get(i);
-                    System.out.println("[DEBUG] Graph function " + i + ": " + graphFunc.getName() + " (visible: " + graphFunc.isVisible() + ")");
-                    if (graphFunc.getName().equals(function.getName())) {
-                        System.out.println("[DEBUG] Found matching function, updating at index " + i);
-                        // Update the function in the graph panel
+                    if (functions.get(i) == function) {
                         graphPanel.updateFunction(i, function);
-                        break;
+                        graphPanel.repaint();
+                        return;
                     }
                 }
+                graphPanel.repaint();
             }
             
             @Override
@@ -106,7 +104,9 @@ public class MainFrame extends JFrame {
         predefinedFunctionsPanel.setPredefinedFunctionsListener(new PredefinedFunctionsPanel.PredefinedFunctionsListener() {
             @Override
             public void onFunctionAdded(Function function) {
-                graphPanel.addFunction(function);
+                // Only register with the input panel: its addFunction re-fires
+                // onFunctionAdded, which is what puts the curve on the graph. Calling
+                // graphPanel.addFunction here as well added every keypad curve twice.
                 functionInputPanel.addFunction(function);
             }
         });
@@ -128,18 +128,41 @@ public class MainFrame extends JFrame {
             
             @Override
             public void onFindIntersections() {
-                List<Function> functions = graphPanel.getFunctions();
-                
+                List<Function> functions = new ArrayList<>();
+                for (Function f : graphPanel.getFunctions()) {
+                    if (f.isVisible() && f.isValid() && !f.isRelational()) functions.add(f);
+                }
+
                 if (functions.size() < 2) {
-                    showMinimalDialog(MainFrame.this, "Please add at least 2 functions to find intersections.");
+                    showMinimalDialog(MainFrame.this,
+                            "Add at least 2 visible y = f(x) functions to find intersections.");
                     return;
                 }
-                
-                // Find intersections
-                List<IntersectionPoint> intersections = graphPanel.getGraphRenderer().findIntersections(functions);
-                // Do not show any dialog, just show colored dots on the graph
-                // Redraw the graph to show the intersection points
+
+                List<IntersectionPoint> intersections =
+                        graphPanel.getGraphRenderer().findIntersections(functions);
                 graphPanel.repaint();
+
+                // Silence used to be ambiguous: no dots could mean no crossings, or a
+                // failure. Say which.
+                if (intersections.isEmpty()) {
+                    double[] bounds = graphPanel.getViewportBounds();
+                    boolean coincident = false;
+                    for (int i = 0; i < functions.size() && !coincident; i++) {
+                        for (int j = i + 1; j < functions.size() && !coincident; j++) {
+                            coincident = com.graphing.math.analysis.IntersectionFinder.areCoincident(
+                                    functions.get(i).getExpression(), functions.get(j).getExpression(),
+                                    bounds[0], bounds[1], 500);
+                        }
+                    }
+                    showMinimalDialog(MainFrame.this, coincident
+                            ? "Those curves are identical over this range, so they meet everywhere."
+                            : "No intersections found in the visible range. Try zooming out.");
+                } else {
+                    showMinimalDialog(MainFrame.this, "Found " + intersections.size()
+                            + (intersections.size() == 1 ? " intersection." : " intersections.")
+                            + "\nClick a dot to see its coordinates.");
+                }
             }
             
             @Override
@@ -280,7 +303,12 @@ public class MainFrame extends JFrame {
         // Only show unique expressions
         java.util.LinkedHashSet<String> uniqueExpressions = new java.util.LinkedHashSet<>();
         for (Function func : functions) {
-            uniqueExpressions.add(func.getExpression());
+            // Relational and unparseable entries have no y = f(x) to analyse.
+            if (func.isValid() && !func.isRelational()) uniqueExpressions.add(func.getExpression());
+        }
+        if (uniqueExpressions.isEmpty()) {
+            showMinimalDialog(this, "No explicit y = f(x) functions are available for this operation.");
+            return;
         }
         String[] functionExpressions = uniqueExpressions.toArray(new String[0]);
 
@@ -353,12 +381,21 @@ public class MainFrame extends JFrame {
      */
     private void calculateAndPlotDerivative(Function originalFunction) {
         try {
-            String derivativeExpression;
+            if (originalFunction.isRelational()) {
+                showMinimalDialog(this, "Derivatives are only defined for explicit y = f(x) functions.");
+                return;
+            }
+            String derivativeExpression = null;
             if (isPolynomial(originalFunction.getExpression())) {
-                derivativeExpression = calculateDerivativeExpression(originalFunction.getExpression());
-                System.out.println("[DEBUG] Symbolic derivative for " + originalFunction.getExpression() + " is: " + derivativeExpression);
-            } else {
-                derivativeExpression = "DERIVATIVE_OF:" + originalFunction.getExpression();
+                String symbolic = calculateDerivativeExpression(originalFunction.getExpression());
+                // Trust the symbolic result only if it agrees with the numerical one.
+                if (agreesNumerically(originalFunction.getExpression(), symbolic)) {
+                    derivativeExpression = symbolic;
+                }
+            }
+            boolean symbolicUsed = derivativeExpression != null;
+            if (!symbolicUsed) {
+                derivativeExpression = ExpressionEvaluator.DERIVATIVE_PREFIX + originalFunction.getExpression();
             }
             Function derivativeFunction = new Function(
                 derivativeExpression,
@@ -366,18 +403,42 @@ public class MainFrame extends JFrame {
                 com.graphing.math.FunctionType.ALGEBRAIC,
                 "d/dx(" + originalFunction.getExpression() + ")"
             );
-            graphPanel.addFunction(derivativeFunction);
-            functionInputPanel.addFunction(derivativeFunction);
+            functionInputPanel.addFunction(derivativeFunction);   // re-fires onto the graph
             showMinimalDialog(this,
-                (isPolynomial(originalFunction.getExpression()) ? "Symbolic" : "Numerical") + " derivative of " + originalFunction.getName() + " has been plotted.\n" +
+                (symbolicUsed ? "Symbolic" : "Numerical") + " derivative of " + originalFunction.getName() + " has been plotted.\n" +
                 "Original: " + originalFunction.getExpression() + "\n" +
-                "Derivative: " + derivativeExpression);
+                "Derivative: " + (symbolicUsed ? derivativeExpression : "d/dx numerically"));
         } catch (Exception e) {
             showMinimalDialog(this,
                 "Error calculating derivative: " + e.getMessage());
         }
     }
     
+    /**
+     * Sample-check a symbolic derivative against the numerical one.
+     *
+     * <p>The polynomial differentiator is regex-based and bails out to a
+     * "numerical_derivative(...)" placeholder on anything it cannot handle; that
+     * placeholder is not a valid expression, so it used to be plotted as an invisible
+     * curve. Verifying here means a wrong or unparseable symbolic result quietly falls
+     * back to numerical differentiation.</p>
+     */
+    private boolean agreesNumerically(String original, String symbolic) {
+        if (symbolic == null || symbolic.contains("numerical_derivative")) return false;
+        try {
+            for (double x : new double[]{-2.3, -0.7, 0.4, 1.6, 3.1}) {
+                double fromSymbolic = ExpressionEvaluator.evaluate(symbolic, x);
+                double fromNumeric = com.graphing.math.calculus.DerivativeCalculator.derivative(original, x);
+                if (!Double.isFinite(fromSymbolic) || !Double.isFinite(fromNumeric)) return false;
+                double tolerance = 1e-4 * Math.max(1.0, Math.abs(fromNumeric));
+                if (Math.abs(fromSymbolic - fromNumeric) > tolerance) return false;
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     /**
      * Calculate derivative expression using symbolic differentiation for polynomials
      */
@@ -596,7 +657,12 @@ public class MainFrame extends JFrame {
         // Only show unique expressions
         java.util.LinkedHashSet<String> uniqueExpressions = new java.util.LinkedHashSet<>();
         for (Function func : functions) {
-            uniqueExpressions.add(func.getExpression());
+            // Relational and unparseable entries have no y = f(x) to analyse.
+            if (func.isValid() && !func.isRelational()) uniqueExpressions.add(func.getExpression());
+        }
+        if (uniqueExpressions.isEmpty()) {
+            showMinimalDialog(this, "No explicit y = f(x) functions are available for this operation.");
+            return;
         }
         String[] functionExpressions = uniqueExpressions.toArray(new String[0]);
 
@@ -663,6 +729,10 @@ public class MainFrame extends JFrame {
      */
     private void findAndDisplayExtrema(Function function) {
         try {
+            if (function.isRelational()) {
+                showMinimalDialog(this, "Extrema are only defined for explicit y = f(x) functions.");
+                return;
+            }
             // Get the current view bounds
             double[] bounds = graphPanel.getViewportBounds();
             double minX = bounds[0];
@@ -688,109 +758,19 @@ public class MainFrame extends JFrame {
     }
     
     /**
-     * Find local maxima of a function
+     * Find local maxima of a function, delegating to the shared solver.
      */
     private List<Point2D> findLocalMaxima(String expression, double minX, double maxX) {
-        List<Point2D> maxima = new ArrayList<>();
-        double step = (maxX - minX) / 1000; // Fine sampling
-        
-        for (double x = minX; x <= maxX; x += step) {
-            try {
-                double y = evaluateFunction(expression, x);
-                double yLeft = evaluateFunction(expression, x - step);
-                double yRight = evaluateFunction(expression, x + step);
-                
-                // Check if this is a local maximum
-                if (y > yLeft && y > yRight && !Double.isNaN(y) && !Double.isInfinite(y)) {
-                    // Refine the maximum point
-                    double refinedX = refineExtremum(expression, x, step, true);
-                    double refinedY = evaluateFunction(expression, refinedX);
-                    maxima.add(new Point2D(refinedX, refinedY));
-                }
-            } catch (Exception e) {
-                // Skip points where evaluation fails
-            }
-        }
-        
-        return maxima;
+        return com.graphing.math.calculus.CriticalPointFinder.findLocalMaxima(expression, minX, maxX, 2000);
     }
-    
+
     /**
-     * Find local minima of a function
+     * Find local minima of a function, delegating to the shared solver.
      */
     private List<Point2D> findLocalMinima(String expression, double minX, double maxX) {
-        List<Point2D> minima = new ArrayList<>();
-        double step = (maxX - minX) / 1000; // Fine sampling
-        
-        for (double x = minX; x <= maxX; x += step) {
-            try {
-                double y = evaluateFunction(expression, x);
-                double yLeft = evaluateFunction(expression, x - step);
-                double yRight = evaluateFunction(expression, x + step);
-                
-                // Check if this is a local minimum
-                if (y < yLeft && y < yRight && !Double.isNaN(y) && !Double.isInfinite(y)) {
-                    // Refine the minimum point
-                    double refinedX = refineExtremum(expression, x, step, false);
-                    double refinedY = evaluateFunction(expression, refinedX);
-                    minima.add(new Point2D(refinedX, refinedY));
-                }
-            } catch (Exception e) {
-                // Skip points where evaluation fails
-            }
-        }
-        
-        return minima;
+        return com.graphing.math.calculus.CriticalPointFinder.findLocalMinima(expression, minX, maxX, 2000);
     }
-    
-    /**
-     * Refine the position of an extremum using binary search
-     */
-    private double refineExtremum(String expression, double x, double step, boolean isMaximum) {
-        double left = x - step;
-        double right = x + step;
-        double tolerance = 1e-6;
-        
-        for (int i = 0; i < 20; i++) { // Max 20 iterations
-            double mid = (left + right) / 2;
-            double yMid = evaluateFunction(expression, mid);
-            double yLeft = evaluateFunction(expression, left);
-            double yRight = evaluateFunction(expression, right);
-            
-            if (isMaximum) {
-                if (yMid > yLeft && yMid > yRight) {
-                    return mid;
-                } else if (yLeft > yRight) {
-                    right = mid;
-                } else {
-                    left = mid;
-                }
-            } else {
-                if (yMid < yLeft && yMid < yRight) {
-                    return mid;
-                } else if (yLeft < yRight) {
-                    right = mid;
-                } else {
-                    left = mid;
-                }
-            }
-            
-            if (Math.abs(right - left) < tolerance) {
-                break;
-            }
-        }
-        
-        return x;
-    }
-    
-    /**
-     * Evaluate a function at a given x value
-     */
-    private double evaluateFunction(String expression, double x) {
-        // Use the existing ExpressionEvaluator
-        return com.graphing.math.parser.ExpressionEvaluator.evaluate(expression, x);
-    }
-    
+
     /**
      * Show dialog with extrema results
      */
@@ -813,7 +793,7 @@ public class MainFrame extends JFrame {
             }
         }
         if (localMaxima.isEmpty() && localMinima.isEmpty()) {
-            sb.append("No local extrema found in the current view.\n");
+            sb.append("No local extrema in the visible x-range. Try zooming out.\n");
         }
         showMinimalDialog(this, sb.toString());
     }
@@ -825,7 +805,12 @@ public class MainFrame extends JFrame {
         // Only show unique expressions
         java.util.LinkedHashSet<String> uniqueExpressions = new java.util.LinkedHashSet<>();
         for (Function func : functions) {
-            uniqueExpressions.add(func.getExpression());
+            // Relational and unparseable entries have no y = f(x) to analyse.
+            if (func.isValid() && !func.isRelational()) uniqueExpressions.add(func.getExpression());
+        }
+        if (uniqueExpressions.isEmpty()) {
+            showMinimalDialog(this, "No explicit y = f(x) functions are available for this operation.");
+            return;
         }
         String[] functionExpressions = uniqueExpressions.toArray(new String[0]);
 
@@ -917,10 +902,26 @@ public class MainFrame extends JFrame {
                 showMinimalDialog(this, "Please enter valid numbers for bounds.");
                 return;
             }
+            if (selectedFunc == null) {
+                showMinimalDialog(this, "Please select a function.");
+                return;
+            }
+            if (selectedFunc.isRelational()) {
+                showMinimalDialog(this, "Integrals are only defined for explicit y = f(x) functions.");
+                return;
+            }
             // Compute definite integral
             try {
-                double value = com.graphing.math.calculus.IntegralCalculator.definiteIntegral(selectedFunc.getExpression(), a, b);
+                double value = com.graphing.math.calculus.IntegralCalculator.definiteIntegral(
+                        selectedFunc.getExpression(), a, b);
                 dialog.dispose();
+                if (!Double.isFinite(value)) {
+                    // e.g. 1/x straddling zero: the integrand has a pole inside the interval
+                    showMinimalDialog(this, "The integral does not converge over ["
+                            + lowerText + ", " + upperText + "].\n"
+                            + "The function is undefined or unbounded somewhere in that interval.");
+                    return;
+                }
                 showDefiniteIntegralResultDialog(selectedFunc, a, b, value);
                 // Highlight area under curve
                 graphPanel.setAreaHighlight(selectedFunc, a, b);
@@ -1063,44 +1064,20 @@ public class MainFrame extends JFrame {
             if (!filepath.endsWith(".svg")) {
                 filepath += ".svg";
             }
-            List<Function> functions = getCurrentFunctions();
+            // Take what the graph is actually drawing. Reading from the input panel
+            // missed anything added straight to the canvas.
+            List<Function> functions = graphPanel.getFunctions();
             GraphSettings settings = getCurrentGraphSettings();
-            int width = graphPanel.getWidth();
-            int height = graphPanel.getHeight();
-            // Get intersection points and extrema from GraphRenderer
-            List<com.graphing.math.IntersectionPoint> intersections = graphPanel.getGraphRenderer().getIntersectionPoints();
-            List<com.graphing.math.Point2D> maxima = new ArrayList<>();
-            List<com.graphing.math.Point2D> minima = new ArrayList<>();
-            try {
-                java.lang.reflect.Field maxField = graphPanel.getGraphRenderer().getClass().getDeclaredField("localMaxima");
-                java.lang.reflect.Field minField = graphPanel.getGraphRenderer().getClass().getDeclaredField("localMinima");
-                maxField.setAccessible(true);
-                minField.setAccessible(true);
-                maxima = (List<com.graphing.math.Point2D>) maxField.get(graphPanel.getGraphRenderer());
-                minima = (List<com.graphing.math.Point2D>) minField.get(graphPanel.getGraphRenderer());
-            } catch (Exception e) {
-                // fallback: leave maxima/minima empty
-            }
-            // Get area highlight info from graphPanel
-            Function areaFunction = null;
-            Double areaStart = null, areaEnd = null;
-            Color areaColor = null;
-            try {
-                java.lang.reflect.Field areaFuncField = graphPanel.getClass().getDeclaredField("areaFunction");
-                java.lang.reflect.Field areaStartField = graphPanel.getClass().getDeclaredField("areaStart");
-                java.lang.reflect.Field areaEndField = graphPanel.getClass().getDeclaredField("areaEnd");
-                areaFuncField.setAccessible(true);
-                areaStartField.setAccessible(true);
-                areaEndField.setAccessible(true);
-                areaFunction = (Function) areaFuncField.get(graphPanel);
-                areaStart = (Double) areaStartField.get(graphPanel);
-                areaEnd = (Double) areaEndField.get(graphPanel);
-                if (areaFunction != null) {
-                    areaColor = areaFunction.getColor();
-                }
-            } catch (Exception e) {
-                // fallback: no area highlight
-            }
+            int width = Math.max(1, graphPanel.getWidth());
+            int height = Math.max(1, graphPanel.getHeight());
+            List<com.graphing.math.IntersectionPoint> intersections =
+                    graphPanel.getGraphRenderer().getIntersectionPoints();
+            List<com.graphing.math.Point2D> maxima = graphPanel.getGraphRenderer().getLocalMaxima();
+            List<com.graphing.math.Point2D> minima = graphPanel.getGraphRenderer().getLocalMinima();
+            Function areaFunction = graphPanel.getAreaFunction();
+            Double areaStart = graphPanel.getAreaStart();
+            Double areaEnd = graphPanel.getAreaEnd();
+            Color areaColor = areaFunction != null ? areaFunction.getColor() : null;
             boolean exported = com.graphing.io.SVGExporter.exportToSVG(
                 functions, settings, width, height, filepath, intersections, maxima, minima,
                 areaFunction, areaStart, areaEnd, areaColor
@@ -1203,11 +1180,22 @@ public class MainFrame extends JFrame {
         }
     }
 
-    private static final String WORKSPACE_DIR = "/Users/stellarb0rg/Downloads/WolframBeta-main/workspaces";
+    /**
+     * Where workspaces are stored. Resolved against the working directory so the
+     * bundled workspaces/ folder is found; previously this was an absolute path into
+     * another developer's home directory, which made Save and Load inoperable for
+     * everyone else.
+     */
+    private static final java.io.File WORKSPACE_DIR =
+            new java.io.File(System.getProperty("user.dir"), "workspaces");
 
     private void saveWorkspace() {
-        java.io.File dir = new java.io.File(WORKSPACE_DIR);
-        if (!dir.exists()) dir.mkdirs();
+        java.io.File dir = WORKSPACE_DIR;
+        if (!dir.exists() && !dir.mkdirs()) {
+            JOptionPane.showMessageDialog(this, "Could not create " + dir.getAbsolutePath(),
+                    "Error", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
         // Prompt the user for a filename
         String filename = JOptionPane.showInputDialog(this, "Enter a name for your workspace file:", "Save Workspace", JOptionPane.PLAIN_MESSAGE);
         if (filename == null) return; // User cancelled
@@ -1217,144 +1205,80 @@ public class MainFrame extends JFrame {
             return;
         }
         if (!filename.toLowerCase().endsWith(".json")) filename += ".json";
-        String filepath = WORKSPACE_DIR + "/" + filename;
+        String filepath = new java.io.File(dir, filename).getAbsolutePath();
         try {
-            List<Function> functions = getCurrentFunctions();
+            List<Function> functions = graphPanel.getFunctions();
             String json = serializeFunctionsToJson(functions);
-            try (java.io.FileWriter writer = new java.io.FileWriter(filepath)) {
-                writer.write(json);
-            }
-            JOptionPane.showMessageDialog(this, "Workspace saved to: " + filepath, "Success", JOptionPane.INFORMATION_MESSAGE);
+            java.nio.file.Files.write(new java.io.File(filepath).toPath(),
+                    json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            JOptionPane.showMessageDialog(this, "Workspace saved to:\n" + filepath,
+                    "Success", JOptionPane.INFORMATION_MESSAGE);
         } catch (Exception ex) {
-            JOptionPane.showMessageDialog(this, "Failed to save workspace:\n" + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
+            JOptionPane.showMessageDialog(this, "Failed to save workspace:\n" + ex.getMessage(),
+                    "Error", JOptionPane.ERROR_MESSAGE);
         }
-        // After saving, clear intersection and extrema points
-        graphPanel.getGraphRenderer().clearIntersections();
-        graphPanel.getGraphRenderer().clearExtremaPoints();
-        graphPanel.repaint();
+        // Saving used to clear the intersection and extrema overlays as a side effect,
+        // discarding results the user had just asked for.
     }
 
     private void loadWorkspace() {
-        java.io.File dir = new java.io.File(WORKSPACE_DIR);
+        java.io.File dir = WORKSPACE_DIR;
         if (!dir.exists() || !dir.isDirectory()) {
-            JOptionPane.showMessageDialog(this, "No workspace directory found.", "Error", JOptionPane.ERROR_MESSAGE);
+            JOptionPane.showMessageDialog(this,
+                    "No workspace directory found at:\n" + dir.getAbsolutePath(),
+                    "Error", JOptionPane.ERROR_MESSAGE);
             return;
         }
-        String[] files = dir.list((d, name) -> name.endsWith(".json"));
+        String[] files = dir.list((d, name) -> name.toLowerCase().endsWith(".json"));
         if (files == null || files.length == 0) {
-            JOptionPane.showMessageDialog(this, "No workspace files found.", "Error", JOptionPane.ERROR_MESSAGE);
+            JOptionPane.showMessageDialog(this,
+                    "No workspace files found in:\n" + dir.getAbsolutePath(),
+                    "Error", JOptionPane.ERROR_MESSAGE);
             return;
         }
+        java.util.Arrays.sort(files);
         String selected = (String) JOptionPane.showInputDialog(
-            this,
-            "Select a workspace to load:",
-            "Load Workspace",
-            JOptionPane.PLAIN_MESSAGE,
-            null,
-            files,
-            files[0]
-        );
+                this, "Select a workspace to load:", "Load Workspace",
+                JOptionPane.PLAIN_MESSAGE, null, files, files[0]);
         if (selected == null) return;
-        String filepath = WORKSPACE_DIR + "/" + selected;
+
+        java.io.File file = new java.io.File(dir, selected);
         try {
-            StringBuilder content = new StringBuilder();
-            try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader(filepath))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    content.append(line).append('\n');
-                }
-            }
-            System.out.println("[DEBUG] Raw JSON loaded:\n" + content.toString());
-            String functionsSection = extractSection(content.toString(), "functions");
-            System.out.println("[DEBUG] Extracted functions section:\n" + functionsSection);
-            if (functionsSection != null) {
-                String[] functionBlocks = functionsSection.split("},");
-                for (String block : functionBlocks) {
-                    System.out.println("[DEBUG] Function block:\n" + block);
-                }
-            }
-            List<Function> functions = deserializeFunctionsFromJson(content.toString());
-            System.out.println("[DEBUG] Loaded workspace: " + functions.size() + " functions");
+            String content = new String(java.nio.file.Files.readAllBytes(file.toPath()),
+                                        java.nio.charset.StandardCharsets.UTF_8);
+            List<Function> functions = deserializeFunctionsFromJson(content);
+
+            // Replace the current session wholesale.
+            functionInputPanel.setFunctions(new ArrayList<>());
+            graphPanel.clearFunctions();
+            graphPanel.getGraphRenderer().clearIntersections();
+            graphPanel.getGraphRenderer().clearExtremaPoints();
+            graphPanel.clearAreaHighlight();
+
             for (Function f : functions) {
-                System.out.println("[DEBUG]   Function: " + f.getExpression());
+                functionInputPanel.addFunction(f);   // re-fires onto the graph
             }
-            // Clear all current functions before loading
-            functionInputPanel.setFunctions(new java.util.ArrayList<>());
-            graphPanel.clearFunctions(); // <-- Ensure graph is cleared too
-            // For each loaded function, add it using functionInputPanel.addFunction (which will also plot it)
-            for (Function f : functions) {
-                System.out.println("[DEBUG] Adding function: " + f.getExpression() + ", color: " + f.getColor() + ", type: " + f.getType());
-                functionInputPanel.addFunction(f);
-            }
-            // --- Ensure all functions are visible after loading ---
-            for (int i = 0; i < functionInputPanel.getFunctions().size(); i++) {
-                functionInputPanel.setFunctionVisibility(i, true);
-            }
+
+            updateControlPanelFromGraph();
+            functionInputPanel.revalidate();
             functionInputPanel.repaint();
             graphPanel.repaint();
-            System.out.println("[DEBUG] Final function visibilities in input panel:");
-            for (int i = 0; i < functionInputPanel.getFunctions().size(); i++) {
-                System.out.println("  " + i + ": " + functionInputPanel.getFunctions().get(i).getExpression() + " visible=" + functionInputPanel.getFunctions().get(i).isVisible());
+
+            StringBuilder message = new StringBuilder();
+            message.append("Loaded ").append(functions.size())
+                   .append(functions.size() == 1 ? " function" : " functions")
+                   .append(" from ").append(file.getName());
+            if (!skipped.isEmpty()) {
+                message.append("\n\nSkipped ").append(skipped.size()).append(":");
+                for (String s : skipped) message.append("\n  ").append(s);
             }
-            // --- Recompute and display intersection points and extrema after loading ---
-            java.util.List<Function> visibleFunctions = new java.util.ArrayList<>();
-            for (Function f : graphPanel.getFunctions()) {
-                if (f.isVisible()) visibleFunctions.add(f);
-            }
-            // Recompute intersections
-            graphPanel.getGraphRenderer().findIntersections(visibleFunctions);
-            // Recompute extrema for each function
-            double[] bounds = graphPanel.getViewportBounds();
-            double minX = bounds[0];
-            double maxX = bounds[1];
-            for (Function f : visibleFunctions) {
-                java.util.List<Point2D> maxima = findLocalMaxima(f.getExpression(), minX, maxX);
-                java.util.List<Point2D> minima = findLocalMinima(f.getExpression(), minX, maxX);
-                graphPanel.getGraphRenderer().setExtremaPoints(maxima, minima);
-            }
-            graphPanel.repaint();
-            javax.swing.SwingUtilities.invokeLater(() -> {
-                functionInputPanel.repaint();
-                functionInputPanel.revalidate();
-                graphPanel.repaint();
-                graphPanel.revalidate();
-            });
-            // Re-set the listener to ensure wiring is correct
-            functionInputPanel.setFunctionInputListener(new FunctionInputPanel.FunctionInputListener() {
-                @Override
-                public void onFunctionAdded(Function function) {
-                    graphPanel.addFunction(function);
-                }
-                @Override
-                public void onFunctionRemoved(Function function) {
-                    graphPanel.removeFunction(function);
-                }
-                @Override
-                public void onFunctionUpdated(Function function) {
-                    List<Function> functions = graphPanel.getFunctions();
-                    for (int i = 0; i < functions.size(); i++) {
-                        if (functions.get(i).getName().equals(function.getName())) {
-                            graphPanel.updateFunction(i, function);
-                            break;
-                        }
-                    }
-                }
-                @Override
-                public void onFunctionsCleared() {
-                    graphPanel.clearFunctions();
-                }
-            });
-            JOptionPane.showMessageDialog(this, "Workspace loaded from: " + filepath, "Success", JOptionPane.INFORMATION_MESSAGE);
+            JOptionPane.showMessageDialog(this, message.toString(), "Workspace Loaded",
+                    skipped.isEmpty() ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE);
         } catch (Exception ex) {
-            JOptionPane.showMessageDialog(this, "Failed to load workspace:\n" + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
+            JOptionPane.showMessageDialog(this,
+                    "Failed to load workspace:\n" + ex.getMessage(),
+                    "Error", JOptionPane.ERROR_MESSAGE);
         }
-        // After loading, clear intersection and extrema points
-        graphPanel.getGraphRenderer().clearIntersections();
-        graphPanel.getGraphRenderer().clearExtremaPoints();
-        graphPanel.repaint();
-        javax.swing.SwingUtilities.invokeLater(() -> {
-            functionInputPanel.repaint();
-        });
     }
 
     // Minimal JSON serialization for a list of functions
@@ -1366,7 +1290,7 @@ public class MainFrame extends JFrame {
             json.append("    {\n");
             json.append("      \"name\": \"").append(escapeJson(f.getName())).append("\",\n");
             json.append("      \"expression\": \"").append(escapeJson(f.getExpression())).append("\",\n");
-            json.append("      \"type\": \"").append(f.getType() != null ? f.getType().toString() : "UNKNOWN").append("\",\n");
+            json.append("      \"type\": \"").append(f.getType() != null ? f.getType().name() : "UNKNOWN").append("\",\n");
             json.append("      \"color\": \"").append(colorToHex(f.getColor())).append("\",\n");
             json.append("      \"visible\": ").append(f.isVisible()).append("\n");
             json.append("    }");
@@ -1397,34 +1321,28 @@ public class MainFrame extends JFrame {
         }
         json.append("  ],\n");
         // --- Serialize shaded area (definite integral) ---
-        try {
-            java.lang.reflect.Field areaFuncField = graphPanel.getClass().getDeclaredField("areaFunction");
-            java.lang.reflect.Field areaStartField = graphPanel.getClass().getDeclaredField("areaStart");
-            java.lang.reflect.Field areaEndField = graphPanel.getClass().getDeclaredField("areaEnd");
-            areaFuncField.setAccessible(true);
-            areaStartField.setAccessible(true);
-            areaEndField.setAccessible(true);
-            Function areaFunction = (Function) areaFuncField.get(graphPanel);
-            Double areaStart = (Double) areaStartField.get(graphPanel);
-            Double areaEnd = (Double) areaEndField.get(graphPanel);
-            if (areaFunction != null && areaStart != null && areaEnd != null) {
-                json.append("  \"shadedArea\": {\n");
-                json.append("    \"function\": \"").append(escapeJson(areaFunction.getName())).append("\",\n");
-                json.append("    \"start\": ").append(areaStart).append(",\n");
-                json.append("    \"end\": ").append(areaEnd).append("\n");
-                json.append("  }\n");
-            } else {
-                json.append("  \"shadedArea\": null\n");
-            }
-        } catch (Exception e) {
+        Function areaFunction = graphPanel.getAreaFunction();
+        Double areaStart = graphPanel.getAreaStart();
+        Double areaEnd = graphPanel.getAreaEnd();
+        if (areaFunction != null && areaStart != null && areaEnd != null) {
+            json.append("  \"shadedArea\": {\n");
+            json.append("    \"function\": \"").append(escapeJson(areaFunction.getName())).append("\",\n");
+            json.append("    \"start\": ").append(areaStart).append(",\n");
+            json.append("    \"end\": ").append(areaEnd).append("\n");
+            json.append("  }\n");
+        } else {
             json.append("  \"shadedArea\": null\n");
         }
         json.append("}\n");
         return json.toString();
     }
 
+    /** Expressions dropped by the last load, with the reason. */
+    private final List<String> skipped = new ArrayList<>();
+
     private List<Function> deserializeFunctionsFromJson(String json) {
         List<Function> functions = new java.util.ArrayList<>();
+        skipped.clear();
         String functionsSection = extractSection(json, "functions");
         if (functionsSection != null) {
             String[] functionBlocks = functionsSection.split("\\},");
@@ -1437,14 +1355,16 @@ public class MainFrame extends JFrame {
                 String colorHex = extractJsonValue(block, "color");
                 boolean visible = Boolean.parseBoolean(extractJsonValue(block, "visible"));
                 java.awt.Color color = hexToColor(colorHex);
-                com.graphing.math.FunctionType type = com.graphing.math.FunctionType.ALGEBRAIC;
-                try {
-                    if (typeStr != null && !typeStr.equals("UNKNOWN")) {
-                        type = com.graphing.math.FunctionType.valueOf(typeStr);
-                    }
-                } catch (Exception ignored) {}
+                // Accepts both the constant name and the old display-name spelling.
+                com.graphing.math.FunctionType type = com.graphing.math.FunctionType.fromString(
+                        typeStr, com.graphing.math.FunctionType.CUSTOM);
+                if (expr == null || expr.trim().isEmpty()) continue;
                 com.graphing.math.Function f = new com.graphing.math.Function(expr, color, type, name);
                 f.setVisible(visible);
+                if (!f.isValid()) {
+                    skipped.add(expr + " (" + f.getParseError() + ")");
+                    continue;
+                }
                 functions.add(f);
             }
         }

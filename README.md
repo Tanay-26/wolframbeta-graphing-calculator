@@ -41,53 +41,81 @@ An advanced graphing calculator written in Java (Swing-based frontend). This too
 
 ```
 WolframBeta/
-├── src/
-│   └── main/
-│       └── java/
-│           └── com/
-│               └── graphing/
-│                   ├── GraphingCalculatorApp.java
-│                   ├── ui/
-│                   │   ├── MainFrame.java
-│                   │   ├── GraphPanel.java
-│                   │   ├── ControlPanel.java
-│                   │   ├── FunctionInputPanel.java
-│                   │   └── components/
-│                   │       ├── CoordinateTooltip.java
-│                   │       └── FunctionListRenderer.java
-│                   ├── math/
-│                   │   ├── Function.java
-│                   │   ├── FunctionType.java
-│                   │   ├── Point2D.java
-│                   │   ├── parser/
-│                   │   │   ├── FunctionParser.java
-│                   │   │   └── ExpressionEvaluator.java
-│                   │   ├── calculus/
-│                   │   │   ├── DerivativeCalculator.java
-│                   │   │   ├── IntegralCalculator.java
-│                   │   │   └── CriticalPointFinder.java
-│                   │   └── analysis/
-│                   │       ├── IntersectionFinder.java
-│                   │       └── FunctionAnalyzer.java
-│                   ├── graph/
-│                   │   ├── GraphRenderer.java
-│                   │   ├── GraphSettings.java
-│                   │   ├── Viewport.java
-│                   │   ├── CoordinateSystem.java
-│                   │   └── CurveRenderer.java
-│                   ├── io/
-│                   │   ├── WorkspaceManager.java
-│                   │   ├── SVGExporter.java
-│                   │   └── JSONSerializer.java
-│                   └── utils/
-│                       ├── ColorManager.java
-│                       └── MathUtils.java
-├── resources/
-│   ├── icons/
-│   └── config/
-└── lib/
-    └── json-simple.jar (for JSON handling)
+├── src/main/java/com/graphing/
+│   ├── GraphingCalculatorApp.java     # entry point
+│   ├── SelfTest.java                  # headless end-to-end regression suite
+│   ├── ui/
+│   │   ├── MainFrame.java             # window, menus, event dispatch, dialogs
+│   │   ├── GraphPanel.java            # canvas, mouse/keyboard, hit testing
+│   │   ├── ControlPanel.java          # axis limits + analysis buttons
+│   │   ├── FunctionInputPanel.java    # expression entry and function list
+│   │   ├── PredefinedFunctionsPanel.java
+│   │   ├── Theme.java                 # colours and fonts
+│   │   └── components/
+│   │       ├── CoordinateTooltip.java
+│   │       └── FunctionListRenderer.java
+│   ├── math/
+│   │   ├── Function.java              # model: expression, colour, type, parsed tree
+│   │   ├── FunctionType.java
+│   │   ├── Point2D.java
+│   │   ├── IntersectionPoint.java
+│   │   ├── parser/
+│   │   │   ├── Expression.java              # AST node interface + node types
+│   │   │   ├── SimpleExpressionParser.java  # recursive-descent parser
+│   │   │   ├── ExpressionEvaluator.java     # compile/evaluate facade + cache
+│   │   │   ├── FunctionParser.java
+│   │   │   └── SimpleExpressionParserTest.java
+│   │   ├── calculus/
+│   │   │   ├── DerivativeCalculator.java
+│   │   │   ├── IntegralCalculator.java
+│   │   │   └── CriticalPointFinder.java
+│   │   └── analysis/
+│   │       ├── IntersectionFinder.java
+│   │       └── FunctionAnalyzer.java
+│   ├── graph/
+│   │   ├── GraphRenderer.java         # render orchestration
+│   │   ├── CurveRenderer.java         # sampling, discontinuities, marching squares
+│   │   ├── CoordinateSystem.java      # grid, axes, tick labels
+│   │   ├── Viewport.java              # screen <-> math transform, pan, zoom
+│   │   └── GraphSettings.java
+│   ├── io/
+│   │   ├── SVGExporter.java
+│   │   └── JSONSerializer.java
+│   └── utils/
+│       ├── ColorManager.java
+│       └── MathUtils.java
+├── docs/            # separate browser version (GitHub Pages)
+├── workspaces/      # saved sessions (JSON)
+├── resources/templates/mockup.jpeg
+├── lib/flatlaf-3.6.jar
+└── sources.txt      # javac @argfile listing every source
 ```
+
+---
+
+## 🧮 Expression Syntax
+
+| | |
+|---|---|
+| Operators | `+ - * / ^` (`**` also accepted), unary `-` |
+| Precedence | `^` binds tightest and is right-associative; unary minus is looser, so `-x^2` means `-(x^2)` and `2^3^2` is `512` |
+| Implicit multiplication | `2x`, `3sin(x)`, `2(x+1)`, `(x+1)x` |
+| Absolute value | `|x|` or `abs(x)` (use `abs` for nesting) |
+| Constants | `pi`, `tau`, `e`, `inf` |
+| Trigonometric | `sin cos tan asin acos atan arcsin arccos arctan` |
+| Hyperbolic | `sinh cosh tanh` |
+| Reciprocal trig | `cot sec csc cosec` |
+| Logarithms | `log` (base 10), `ln` (natural), `exp` |
+| Algebraic | `sqrt cbrt abs sign` |
+| Rounding | `floor ceil round step` |
+| Two-argument | `pow(a,b) max(a,b) min(a,b) atan2(a,b) mod(a,b)` |
+| Implicit curves | `x^2+y^2=25` |
+| Inequalities | `y > x^2`, `y <= sin(x)` |
+| Scientific notation | `1e-5`, `3e5` |
+
+Input is case-insensitive and whitespace is ignored. An expression that cannot be
+compiled, or that references a variable other than `x` (and `y` for implicit forms),
+is rejected with an explanatory message rather than silently plotting nothing.
 
 ---
 
@@ -95,25 +123,50 @@ WolframBeta/
 
 ### ✅ Prerequisites
 
-* Java **11** (LTS)
-* **json-simple 1.1.1** — Used for saving and loading workspace as JSON
+* A JDK, **17 recommended** (Java 9+ works; `List.of` is used)
+* **FlatLaf 3.6** — already vendored at `lib/flatlaf-3.6.jar`
 
-### ✅ Run Locally
+No Maven, Gradle or Ant is required, and there are no other dependencies.
 
-1. Clone the repository:
-
-```bash
-git clone https://github.com/nish3423/WolframBeta.git
-cd WolframBeta
-```
-
-2. Compile and run:
+### ✅ Build and run (macOS / Linux)
 
 ```bash
-javac -cp "lib/json-simple-1.1.1.jar" -d out src/main/java/com/graphing/**/*.java
-java -cp "out:lib/json-simple-1.1.1.jar" com.graphing.GraphingCalculatorApp
-(On Windows, replace : with ;)
+javac -cp "lib/flatlaf-3.6.jar" -d out @sources.txt
+java  -cp "out:lib/flatlaf-3.6.jar" com.graphing.GraphingCalculatorApp
 ```
+
+On Windows, replace `:` with `;` in the classpath.
+
+If you add or remove a source file, regenerate the argfile:
+
+```bash
+find src/main/java -name "*.java" | sort > sources.txt
+```
+
+### ✅ Run the tests
+
+```bash
+java -cp "out:lib/flatlaf-3.6.jar" com.graphing.math.parser.SimpleExpressionParserTest
+java -cp "out:lib/flatlaf-3.6.jar" com.graphing.SelfTest
+```
+
+Both are headless and exit non-zero on failure.
+
+### ✅ Controls
+
+| Action | How |
+|---|---|
+| Plot | type an expression, then **PLOT**, **Add**, or Enter |
+| Pan | drag the canvas |
+| Zoom | mouse wheel, Ctrl+drag, or the `+` / `−` buttons |
+| Reset view | double-click the canvas, `Ctrl+R`, or **Reset** |
+| Auto-fit | `Ctrl+A` |
+| Show/hide a curve | click the checkbox in its list row |
+| Read a point | click within 5 px of a curve |
+| Exact axis limits | bottom spinners, then **Apply** |
+| Analysis | **Find Intersections**, **Definite Integral**, **Derivative**, **Find Extrema** |
+| Save / load | **Workspace** menu (files live in `workspaces/`) |
+| Export | **Export ▸ Export as SVG** |
 
 ---
 
@@ -139,159 +192,10 @@ Open `http://localhost:5173` in your browser.
 
 ---
 
-## 🧠 Core Class Overview
+## 🧠 Architecture
 
-### Main Entry Point
-
-```java
-// GraphingCalculatorApp.java
-public class GraphingCalculatorApp {
-    public static void main(String[] args) {
-        // Launch MainFrame
-    }
-}
-````
-
----
-
-### UI Layer
-
-```java
-// MainFrame.java
-public class MainFrame extends JFrame {
-    // Hosts GraphPanel, FunctionInputPanel, ControlPanel
-}
-
-// GraphPanel.java
-public class GraphPanel extends JPanel {
-    // Handles graph rendering, panning, zooming, mouse events
-}
-
-// ControlPanel.java
-public class ControlPanel extends JPanel {
-    // Axis limits, zoom, reset controls
-}
-
-// FunctionInputPanel.java
-public class FunctionInputPanel extends JPanel {
-    // Function input and list management
-}
-
-// CoordinateTooltip.java
-public class CoordinateTooltip {
-    // Tooltip for showing (x, y) values on hover
-}
-
-// FunctionListRenderer.java
-public class FunctionListRenderer extends DefaultListCellRenderer {
-    // Custom render for function list with color indicators
-}
-```
-
----
-
-### Mathematical Engine
-
-```java
-// Function.java
-public class Function {
-    // Represents mathematical function with expression, color, type
-}
-
-// FunctionParser.java
-public class FunctionParser {
-    // Parses string input into Function objects
-}
-
-// ExpressionEvaluator.java
-public class ExpressionEvaluator {
-    // Evaluates parsed functions at given x
-}
-
-// DerivativeCalculator.java
-public class DerivativeCalculator {
-    // Computes derivatives numerically
-}
-
-// IntegralCalculator.java
-public class IntegralCalculator {
-    // Computes definite integrals numerically
-}
-
-// CriticalPointFinder.java
-public class CriticalPointFinder {
-    // Finds maxima, minima, inflection points
-}
-
-// IntersectionFinder.java
-public class IntersectionFinder {
-    // Computes intersections between multiple functions
-
-// FunctionAnalyzer.java
-public class FunctionAnalyzer {
-    // General analysis utilities
-}
-```
-
----
-
-### Graph Rendering Engine
-
-```java
-// GraphRenderer.java
-public class GraphRenderer {
-    // High-level graph drawing
-}
-
-// CurveRenderer.java
-public class CurveRenderer {
-    // Draws smooth curves for functions
-}
-
-// GraphSettings.java
-public class GraphSettings {
-    // Holds graph view parameters (axis limits, grid, zoom)
-}
-
-// Viewport.java
-public class Viewport {
-    // Manages panning and zoom transformations
-}
-
-// CoordinateSystem.java
-public class CoordinateSystem {
-    // Maps between screen space and math space
-}
-```
-
----
-
-### IO & Utilities
-
-```java
-// WorkspaceManager.java
-public class WorkspaceManager {
-    // Save and load workspace (functions + settings) as JSON
-}
-
-// SVGExporter.java
-public class SVGExporter {
-    // Exports current graph as SVG vector image
-}
-
-// JSONSerializer.java
-public class JSONSerializer {
-    // Handles JSON serialization/deserialization
-
-// ColorManager.java
-public class ColorManager {
-    // Manages function colors
-
-// MathUtils.java
-public class MathUtils {
-    // Common math helper functions
-}
-```
+See [`PROJECT_DEEP_DIVE_CONTEXT.md`](./PROJECT_DEEP_DIVE_CONTEXT.md) for a
+class-by-class breakdown, the design patterns in use, and the algorithm catalogue.
 
 ---
 

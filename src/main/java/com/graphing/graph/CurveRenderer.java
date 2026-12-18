@@ -42,205 +42,102 @@ public class CurveRenderer {
     /**
      * Draw a function curve with custom line thickness and function
      */
-    public void drawFunction(Graphics2D g2d, String expression, Color color, double thickness, com.graphing.math.Function function) {
-        if (function != null && (function.getType() == com.graphing.math.FunctionType.IMPLICIT || function.getType() == com.graphing.math.FunctionType.INEQUALITY)) {
-            drawImplicitOrInequality(g2d, function, color);
-        } else {
-            // Check if this is an asymptotic function that needs special handling
-            boolean hasAsymptotes = expression.contains("1/tan") || expression.contains("1/sin") || 
-                                   expression.contains("1/cos") || expression.contains("cot") || 
-                                   expression.contains("sec") || expression.contains("csc") ||
-                                   expression.contains("cosec") || expression.contains("/tan") ||
-                                   expression.contains("/sin") || expression.contains("/cos");
-            
-            List<Point2D> points;
-            if (hasAsymptotes) {
-                points = generateAsymptoticFunctionPoints(expression, function);
-            } else {
-                points = generateFunctionPoints(expression, function);
-            }
-            drawCurve(g2d, points, color, thickness);
+    public void drawFunction(Graphics2D g2d, String expression, Color color, double thickness,
+                             com.graphing.math.Function function) {
+        if (function != null && !function.isValid()) {
+            return;   // nothing sensible to draw; the input panel reports the error
         }
+        if (function != null && function.isRelational()) {
+            drawImplicitOrInequality(g2d, function, color);
+            return;
+        }
+        drawCurve(g2d, generateFunctionPoints(expression, function), color, thickness);
     }
-    
+
     /**
-     * Generate points for a function over the visible range
+     * Generate points for a function over the visible range.
+     *
+     * <p>Sampling density adapts to the visible range, and doubles again when a coarse
+     * probe suggests the function has poles. Pole detection used to be a substring test
+     * on the raw text ("1/tan", "cot", "sec", ...), which both missed spaced-out input
+     * like "1 / tan(x)" and fired on innocent expressions such as "x + 100/sin(1)".</p>
      */
     public List<Point2D> generateFunctionPoints(String expression, com.graphing.math.Function function) {
         List<Point2D> points = new ArrayList<>();
+
+        java.util.function.DoubleUnaryOperator f = resolve(expression, function);
+        if (f == null) return points;
+
         double[] bounds = viewport.getVisibleBounds();
         double minX = bounds[0];
         double maxX = bounds[1];
-        
-        // Adaptive plot points based on zoom level and range
+        double yRange = Math.max(1e-9, bounds[3] - bounds[2]);
         double range = maxX - minX;
-        int basePoints = settings.getPlotPoints();
-        
-        // Special handling for functions with asymptotes (like 1/tan(x), 1/sin(x), etc.)
-        boolean hasAsymptotes = expression.contains("1/tan") || expression.contains("1/sin") || 
-                               expression.contains("1/cos") || expression.contains("cot") || 
-                               expression.contains("sec") || expression.contains("csc") ||
-                               expression.contains("cosec") || expression.contains("/tan") ||
-                               expression.contains("/sin") || expression.contains("/cos");
-        
-        // Increase plot points when zoomed out (larger range) to maintain quality
+        if (!(range > 0)) return points;
+
+        int basePoints = Math.max(2, settings.getPlotPoints());
+        boolean hasPoles = probeForPoles(f, minX, maxX, yRange);
+
         int adaptivePoints;
-        if (hasAsymptotes) {
-            // Use more points for functions with asymptotes
-            if (range <= 20) {
-                adaptivePoints = basePoints * 2; // Double for asymptotic functions
-            } else if (range <= 100) {
-                adaptivePoints = (int)(basePoints * 3.0); 
-            } else if (range <= 500) {
-                adaptivePoints = (int)(basePoints * 4.0); 
-            } else {
-                adaptivePoints = (int)(basePoints * 5.0); 
-            }
-        } else {
-            if (range <= 20) {
-                adaptivePoints = basePoints; // Normal zoom
-            } else if (range <= 100) {
-                adaptivePoints = (int)(basePoints * 1.5); // Moderate zoom out
-            } else if (range <= 500) {
-                adaptivePoints = (int)(basePoints * 2.0); // Significant zoom out
-            } else {
-                adaptivePoints = (int)(basePoints * 3.0); // Extreme zoom out
-            }
-        }
-        
-        // Cap the maximum points to prevent performance issues
-        adaptivePoints = Math.min(adaptivePoints, 15000);
-        
-        double step = (maxX - minX) / (adaptivePoints - 1);
-        boolean isDerivative = expression.startsWith("DERIVATIVE_OF:");
-        String baseExpr = isDerivative ? expression.substring("DERIVATIVE_OF:".length()) : expression;
-        double h = 1e-5;
-        
+        if (range <= 20) adaptivePoints = basePoints;
+        else if (range <= 100) adaptivePoints = (int) (basePoints * 1.5);
+        else if (range <= 500) adaptivePoints = (int) (basePoints * 2.0);
+        else adaptivePoints = (int) (basePoints * 3.0);
+        if (hasPoles) adaptivePoints *= 2;
+        adaptivePoints = Math.max(2, Math.min(adaptivePoints, 20000));
+
+        double step = range / (adaptivePoints - 1);
+        double cap = Math.max(1e3, yRange * 100);
+
         for (int i = 0; i < adaptivePoints; i++) {
             double x = minX + i * step;
-            try {
-                double y;
-                if (isDerivative) {
-                    double f1 = ExpressionEvaluator.evaluate(baseExpr, x + h);
-                    double f2 = ExpressionEvaluator.evaluate(baseExpr, x - h);
-                    y = (f1 - f2) / (2 * h);
-                } else if (function != null && function.getParsedExpression() != null) {
-                    y = function.getParsedExpression().evaluate(java.util.Collections.singletonMap("x", x));
-                } else {
-                    y = ExpressionEvaluator.evaluate(expression, x);
-                }
-                
-                // For asymptotic functions, be more lenient with large values
-                if (hasAsymptotes) {
-                    // Allow larger values but cap them to prevent rendering issues
-                    if (Math.abs(y) > 1000) {
-                        y = Math.signum(y) * 1000; // Cap at ±1000
-                    }
-                }
-                
-                if (!Double.isNaN(y) && !Double.isInfinite(y)) {
-                    points.add(new Point2D(x, y));
-                }
-            } catch (Exception e) {
-                // For asymptotic functions, try to detect if we're near an asymptote
-                if (hasAsymptotes) {
-                    // Try points slightly to the left and right to see if we're near an asymptote
-                    try {
-                        double leftY = ExpressionEvaluator.evaluate(expression, x - step * 0.1);
-                        double rightY = ExpressionEvaluator.evaluate(expression, x + step * 0.1);
-                        
-                        // If both sides have large values with opposite signs, it's likely an asymptote
-                        if (Math.abs(leftY) > 100 && Math.abs(rightY) > 100 && 
-                            Math.signum(leftY) != Math.signum(rightY)) {
-                            // Skip this point - it's near a vertical asymptote
-                            continue;
-                        }
-                    } catch (Exception e2) {
-                        // Skip points where evaluation fails completely
-                    }
-                }
-                // Skip points where evaluation fails
+            double y = sample(f, x);
+            if (!Double.isFinite(y)) continue;          // NaN/Inf breaks the polyline
+            if (Math.abs(y) > cap) {
+                y = Math.signum(y) * cap;               // keep screen coords in range
             }
+            points.add(new Point2D(x, y));
         }
         return points;
     }
-    
-    /**
-     * Generate points for asymptotic functions with special handling for discontinuities
-     */
-    private List<Point2D> generateAsymptoticFunctionPoints(String expression, com.graphing.math.Function function) {
-        List<Point2D> points = new ArrayList<>();
-        double[] bounds = viewport.getVisibleBounds();
-        double minX = bounds[0];
-        double maxX = bounds[1];
-        
-        // Use even more points for asymptotic functions
-        double range = maxX - minX;
-        int basePoints = settings.getPlotPoints();
-        int adaptivePoints = (int)(basePoints * Math.max(2.0, Math.min(6.0, range / 10.0)));
-        adaptivePoints = Math.min(adaptivePoints, 20000); // Higher cap for asymptotic functions
-        
-        double step = (maxX - minX) / (adaptivePoints - 1);
-        
-        // For trigonometric functions, also sample around known asymptote locations
-        List<Double> asymptoteLocations = new ArrayList<>();
-        if (expression.contains("tan") || expression.contains("cot")) {
-            // tan(x) has asymptotes at (2n+1)π/2
-            double pi = Math.PI;
-            for (double k = Math.floor(minX / (pi/2)) - 1; k <= Math.ceil(maxX / (pi/2)) + 1; k++) {
-                double asymptote = k * pi / 2;
-                if (asymptote >= minX && asymptote <= maxX) {
-                    asymptoteLocations.add(asymptote);
-                }
-            }
+
+    /** Adapt a function or raw expression into a callable, or null if it cannot compile. */
+    private java.util.function.DoubleUnaryOperator resolve(String expression,
+                                                           com.graphing.math.Function function) {
+        if (function != null && function.getParsedExpression() != null) {
+            com.graphing.math.parser.Expression tree = function.getParsedExpression();
+            return x -> tree.evaluate(java.util.Collections.singletonMap("x", x));
         }
-        
-        // Generate regular points
-        for (int i = 0; i < adaptivePoints; i++) {
-            double x = minX + i * step;
-            addPointIfValid(points, expression, function, x);
-        }
-        
-        // Add extra points around asymptotes
-        for (double asymptote : asymptoteLocations) {
-            double delta = step * 0.1;
-            for (int j = 1; j <= 5; j++) {
-                addPointIfValid(points, expression, function, asymptote - j * delta);
-                addPointIfValid(points, expression, function, asymptote + j * delta);
-            }
-        }
-        
-        // Sort points by x-coordinate
-        points.sort((p1, p2) -> Double.compare(p1.getX(), p2.getX()));
-        
-        return points;
-    }
-    
-    /**
-     * Helper method to add a point if it evaluates to a valid value
-     */
-    private void addPointIfValid(List<Point2D> points, String expression, com.graphing.math.Function function, double x) {
         try {
-            double y;
-            if (function != null && function.getParsedExpression() != null) {
-                y = function.getParsedExpression().evaluate(java.util.Collections.singletonMap("x", x));
-            } else {
-                y = ExpressionEvaluator.evaluate(expression, x);
-            }
-            
-            // Cap extremely large values to prevent rendering issues
-            if (Math.abs(y) > 1000) {
-                y = Math.signum(y) * 1000;
-            }
-            
-            if (Double.isFinite(y)) {
-                points.add(new Point2D(x, y));
-            }
+            return ExpressionEvaluator.asFunction(expression);
         } catch (Exception e) {
-            // Skip points where evaluation fails
+            return null;
         }
     }
-    
+
+    private static double sample(java.util.function.DoubleUnaryOperator f, double x) {
+        try {
+            return f.applyAsDouble(x);
+        } catch (Exception e) {
+            return Double.NaN;
+        }
+    }
+
+    /**
+     * Cheap coarse scan: if the function is undefined anywhere, or its magnitude far
+     * exceeds the visible height, treat it as having poles and sample more densely.
+     */
+    private boolean probeForPoles(java.util.function.DoubleUnaryOperator f,
+                                  double minX, double maxX, double yRange) {
+        int probes = 128;
+        double step = (maxX - minX) / (probes - 1);
+        for (int i = 0; i < probes; i++) {
+            double y = sample(f, minX + i * step);
+            if (!Double.isFinite(y) || Math.abs(y) > yRange * 20) return true;
+        }
+        return false;
+    }
+
     /**
      * Draw a curve through a list of points
      */

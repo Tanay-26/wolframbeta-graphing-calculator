@@ -47,7 +47,12 @@ public class SVGExporter {
                                    List<Point2D> maxima, List<Point2D> minima,
                                    Function areaFunction, Double areaStart, Double areaEnd, Color areaColor) {
         StringBuilder svg = new StringBuilder();
-        
+        if (width <= 0 || height <= 0
+                || !(settings.getMaxX() > settings.getMinX())
+                || !(settings.getMaxY() > settings.getMinY())) {
+            throw new IllegalArgumentException("Cannot export: the view has zero width or height");
+        }
+
         // SVG header
         svg.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
         svg.append("<svg width=\"").append(width).append("\" height=\"").append(height)
@@ -75,7 +80,7 @@ public class SVGExporter {
         
         // Functions (thinner)
         for (Function function : functions) {
-            if (function.isVisible()) {
+            if (function.isVisible() && function.isValid()) {
                 svg.append(generateFunctionSVG(function, settings, width, height, 2));
             }
         }
@@ -118,6 +123,13 @@ public class SVGExporter {
         double maxY = settings.getMaxY();
         double gridSpacing = settings.getGridSpacing();
         
+        if (!(gridSpacing > 0)) return "";
+        int maxLines = 2000;
+        // Widen the spacing rather than emit tens of thousands of lines.
+        while ((maxX - minX) / gridSpacing > maxLines || (maxY - minY) / gridSpacing > maxLines) {
+            gridSpacing *= 10;
+        }
+
         // Vertical grid lines
         double startX = Math.ceil(minX / gridSpacing) * gridSpacing;
         for (double x = startX; x <= maxX; x += gridSpacing) {
@@ -290,45 +302,37 @@ public class SVGExporter {
         } else {
             int numPoints = Math.max(3000, settings.getPlotPoints()); // Force high point count for smoothness
             double step = (maxX - minX) / (numPoints - 1);
+            // Break the path where the curve jumps by a large fraction of the visible
+            // height. The previous absolute threshold of 0.9 units cut smooth steep
+            // curves to pieces on a tall view and failed to break poles on a short one.
+            double breakThreshold = Math.max((maxY - minY) * 0.25, 1e-9);
+            java.util.function.DoubleUnaryOperator f = compileFor(function);
             StringBuilder path = new StringBuilder();
             boolean firstPoint = true;
-            double lastScreenX = 0, lastScreenY = 0;
-            double lastValidX = minX, lastValidY = 0;
             Double prevY = null;
-            Double prevScreenX = null, prevScreenY = null;
             for (int i = 0; i < numPoints; i++) {
                 double x = minX + i * step;
                 try {
-                    double y;
-                    if (function.getParsedExpression() != null) {
-                        y = function.getParsedExpression().evaluate(java.util.Collections.singletonMap("x", x));
-                    } else {
-                        y = ExpressionEvaluator.evaluate(function.getExpression(), x);
-                    }
-                    if (!Double.isNaN(y) && !Double.isInfinite(y)) {
+                    double y = f.applyAsDouble(x);
+                    if (Double.isFinite(y)) {
                         double screenX = ((x - minX) / (maxX - minX)) * width;
                         double screenY = height - ((y - minY) / (maxY - minY)) * height;
                         if (firstPoint) {
-                            path.append("M ").append(screenX).append(" ").append(screenY);
+                            path.append("M ").append(fmt(screenX)).append(" ").append(fmt(screenY));
                             firstPoint = false;
+                        } else if (prevY != null && Math.abs(y - prevY) > breakThreshold) {
+                            path.append(" M ").append(fmt(screenX)).append(" ").append(fmt(screenY));
                         } else {
-                            // Skip vertical lines for discontinuities (large y-jump)
-                            if (prevY != null && Math.abs(y - prevY) > 0.9) {
-                                path.append(" M ").append(screenX).append(" ").append(screenY);
-                            } else {
-                                path.append(" L ").append(screenX).append(" ").append(screenY);
-                            }
+                            path.append(" L ").append(fmt(screenX)).append(" ").append(fmt(screenY));
                         }
                         prevY = y;
-                        prevScreenX = screenX;
-                        prevScreenY = screenY;
-                        lastScreenX = screenX;
-                        lastScreenY = screenY;
-                        lastValidX = x;
-                        lastValidY = y;
+                    } else {
+                        prevY = null;
+                        firstPoint = true;   // resume with a fresh subpath after a gap
                     }
                 } catch (Exception e) {
-                    // Skip points where evaluation fails
+                    prevY = null;
+                    firstPoint = true;
                 }
             }
             if (path.length() > 0) {
@@ -350,13 +354,8 @@ public class SVGExporter {
                 double labelY = height / 2.0; // fallback: vertical center
                 double labelMathX = maxX - (maxX - minX) * 0.03;
                 try {
-                    double y;
-                    if (function.getParsedExpression() != null) {
-                        y = function.getParsedExpression().evaluate(java.util.Collections.singletonMap("x", labelMathX));
-                    } else {
-                        y = ExpressionEvaluator.evaluate(function.getExpression(), labelMathX);
-                    }
-                    if (!Double.isNaN(y) && !Double.isInfinite(y)) {
+                    double y = f.applyAsDouble(labelMathX);
+                    if (Double.isFinite(y)) {
                         labelY = height - ((y - minY) / (maxY - minY)) * height;
                         if (labelY < margin + fontSize) labelY = margin + fontSize;
                         if (labelY > height - margin) labelY = height - margin;
@@ -487,7 +486,7 @@ public class SVGExporter {
         
         // Functions
         for (Function function : functions) {
-            if (function.isVisible()) {
+            if (function.isVisible() && function.isValid()) {
                 svg.append(generateFunctionSVG(function, settings, width, height, 2));
             }
         }
@@ -498,6 +497,20 @@ public class SVGExporter {
         return svg.toString();
     }
     
+    /** Compile a function to a callable, preferring its already-parsed tree. */
+    private static java.util.function.DoubleUnaryOperator compileFor(Function function) {
+        com.graphing.math.parser.Expression tree = function.getParsedExpression();
+        if (tree != null) {
+            return x -> tree.evaluate(java.util.Collections.singletonMap("x", x));
+        }
+        return ExpressionEvaluator.asFunction(function.getExpression());
+    }
+
+    /** Trim coordinate precision; full double output tripled SVG file size. */
+    private static String fmt(double value) {
+        return String.format("%.2f", value);
+    }
+
     /**
      * Convert Color to hex string
      */
@@ -579,7 +592,7 @@ public class SVGExporter {
         
         // Functions
         for (Function function : functions) {
-            if (function.isVisible()) {
+            if (function.isVisible() && function.isValid()) {
                 svg.append(generateFunctionSVG(function, settings, width, height, 2));
             }
         }
@@ -616,13 +629,8 @@ public class SVGExporter {
         for (int i = 0; i < numPoints; i++) {
             double x = areaStart + i * step;
             try {
-                double y;
-                if (function.getParsedExpression() != null) {
-                    y = function.getParsedExpression().evaluate(java.util.Collections.singletonMap("x", x));
-                } else {
-                    y = ExpressionEvaluator.evaluate(function.getExpression(), x);
-                }
-                if (!Double.isNaN(y) && !Double.isInfinite(y)) {
+                double y = compileFor(function).applyAsDouble(x);
+                if (Double.isFinite(y)) {
                     xs.add(x);
                     ys.add(y);
                 } else {

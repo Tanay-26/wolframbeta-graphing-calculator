@@ -60,11 +60,16 @@ public class FunctionListRenderer extends DefaultListCellRenderer {
         // Set text color to function color, or selection color if selected
         if (value instanceof Function) {
             Function function = (Function) value;
-            System.out.println("[DEBUG] Renderer for row " + index + ": " + function.getExpression() + " visible=" + function.isVisible());
             setText(function.getName());
-            setToolTipText(function.getExpression());
+            setToolTipText(function.isValid()
+                    ? function.getExpression()
+                    : function.getExpression() + "  -  " + function.getParseError());
             setIcon(new VisibilityIcon(function.isVisible())); // Restore visibility icon
-            setForeground(isSelected ? Theme.TEXT : function.getColor());
+            if (!function.isValid()) {
+                setForeground(Theme.DANGER);
+            } else {
+                setForeground(isSelected ? Theme.TEXT : function.getColor());
+            }
         } else {
             setForeground(isSelected ? Theme.TEXT : Theme.MUTED_TEXT);
         }
